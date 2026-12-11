@@ -25,7 +25,10 @@ binary, or `./dist/task-cli` from a source checkout (`make build`).
   `updated`, optional `deleted`), then `# Title`, then the
   description in Markdown.
 - `<project>/.project.yaml` holds only an optional `description` (created by `project add`).
-- Config: `~/.config/task-cli/config.yaml` with `vault: <path>`. `task-cli config`
+- Config: `~/.config/task-cli/config.yaml` supports `backend: vault` (default, with `vault: <path>`)
+  or `backend: pocketbase` (with `pocketbase.url` and `pocketbase.token`, or env vars
+  `TASK_CLI_BACKEND`, `TASK_CLI_PB_URL`, `TASK_CLI_PB_TOKEN`; lazy auto-setup creates
+  `projects` and `tasks` collections with a numeric `seq` field on first use). `task-cli config`
   opens it in `$EDITOR` (interactive — don't run it as an agent; edit the file directly).
 - For tests/demos, use a throwaway vault: `TASK_CLI_VAULT=/tmp/v task-cli ...`
   or `task-cli --vault /tmp/v ...`.
@@ -36,7 +39,7 @@ binary, or `./dist/task-cli` from a source checkout (`make build`).
 
 ```bash
 task-cli project add "Product Backlog" "Main project backlog"   # alias: create; description optional
-task-cli project list            # alias: ls; TSV: name
+task-cli project list            # alias: ls; CSV: name
 task-cli project list -d -n      # + description, no header
 task-cli project view "product backlog"   # alias: show
 task-cli project update "Product Backlog" --name "Backlog"      # renames the folder; aliases: edit, mod
@@ -54,7 +57,7 @@ Priorities: `low`, `medium`, `high`, `urgent`.
 task-cli task add "Standalone Task" "Description"         # aliases: create, new
 task-cli task add -p Backlog --priority high "Project Task"
 
-task-cli task list              # pending tasks (default), TSV with header; alias: ls
+task-cli task list              # pending tasks (default), CSV with header; alias: ls
 task-cli task list -a           # all statuses (except deleted)
 task-cli task list --done       # only done
 task-cli task list in-progress  # positional status filter (or -s/--status)
@@ -76,20 +79,21 @@ task-cli task pending 1         # set-pending
 task-cli task delete 1          # move to <vault>/.trash (aliases: del, rm, remove)
 ```
 
-## TSV output & scripting
+## CSV output & scripting
 
-`task list` and `project list` emit tab-separated values with a header row by
-default (`-n` suppresses it). Nothing is printed when there are zero rows.
-`-F table` (anywhere in the command) prints an aligned table instead.
+`task list` and `project list` emit comma-separated values (RFC 4180) with a header
+row (`-n` suppresses it; `title` in `task list` and non-empty `description` in
+`project list -d` are always quoted, and empty values use `-`). Nothing is printed
+when there are zero rows.
 
 ```
-# task list columns:    id  project  status  priority  title  [created_at]
-# project list columns: name  [description]
+# task list columns:    id, project, status, title [, created_at]
+# project list columns: name [, description]
 ```
 
 ```bash
-task-cli task list -a -n | cut -f4 | sort | uniq -c                    # count by priority
-task-cli task list -a -n -p Backlog | awk -F'\t' '$3=="in-progress"'   # filter rows
+task-cli task list -a -n | cut -d, -f3 | sort | uniq -c                # count by status
+task-cli task list -a -n -p Backlog | awk -F',' '$3=="in-progress"'    # filter rows
 ```
 
 ## Gotchas

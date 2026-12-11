@@ -11,9 +11,20 @@ import (
 
 const configTemplate = `# task-cli configuration
 #
+# backend: storage backend to use: "vault" (default, local Markdown files)
+#          or "pocketbase" (remote PocketBase v0.23+ server).
+backend: vault
+
 # vault: folder that holds the tasks (projects are subfolders).
 #        Accepts ~, $VARS and paths relative to this file.
 vault: ` + config.DefaultVault + `
+
+# pocketbase: used when backend is "pocketbase" (also overridable via
+#             TASK_CLI_PB_URL and TASK_CLI_PB_TOKEN).
+#             Token should be a superuser token so collections are created automatically.
+# pocketbase:
+#   url: http://127.0.0.1:8090
+#   token: $TASK_CLI_PB_TOKEN
 `
 
 // ConfigEdit opens the config file in the external editor, creating it from a
@@ -63,6 +74,10 @@ func ConfigEdit(ctx *Context, args []string) error {
 		return nil
 	default:
 		fmt.Fprintf(w, "Config saved: %s\n", path)
+	}
+	if cfg.Backend == config.BackendPocketBase {
+		_, err = fmt.Fprintf(w, "Backend: %s (%s)\n", cfg.Backend, cfg.PocketBase.URL)
+		return err
 	}
 	_, err = fmt.Fprintf(w, "Vault: %s\n", cfg.Vault)
 	return err

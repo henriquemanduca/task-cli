@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/csv"
 	"strings"
 	"testing"
 )
@@ -11,11 +12,12 @@ func TestFormatValidation(t *testing.T) {
 		expectedFmt string
 		shouldErr   bool
 	}{
-		{"", FormatTSV, false},
-		{"tsv", FormatTSV, false},
-		{"TSV", FormatTSV, false},
+		{"", FormatCSV, false},
+		{"csv", FormatCSV, false},
+		{"CSV", FormatCSV, false},
 		{" table ", FormatTable, false},
 		{"TABLE", FormatTable, false},
+		{"tsv", "", true},
 		{"json", "", true},
 		{"xml", "", true},
 	}
@@ -49,8 +51,8 @@ func TestTaskListTableFormat(t *testing.T) {
 		t.Fatalf("unexpected error with -F table: %v", err)
 	}
 
-	if !strings.Contains(out, "ID") || !strings.Contains(out, "PROJECT") || !strings.Contains(out, "TITLE") {
-		t.Errorf("expected uppercase table headers in output, got:\n%s", out)
+	if !strings.Contains(out, "ID") || !strings.Contains(out, "PROJECT") || !strings.Contains(out, "PRIORITY") || !strings.Contains(out, "TITLE") {
+		t.Errorf("expected uppercase table headers including PRIORITY in output, got:\n%s", out)
 	}
 	if !strings.Contains(out, "First Task") || !strings.Contains(out, "Second Task") {
 		t.Errorf("expected task titles in table output, got:\n%s", out)
@@ -79,15 +81,27 @@ func TestTaskListTableFormat(t *testing.T) {
 		t.Fatal("expected error with invalid format, got nil")
 	}
 
-	// 4. Test default format is TSV (contains tab)
-	outTSV, err := captureStdout(func() error {
+	// 4. Test default format is CSV (no priority column, unpadded IDs, title always quoted with RFC 4180 escaping)
+	_ = TaskAdd(ctx, []string{`Title, with "quotes"`})
+	outCSV, err := captureStdout(func() error {
 		return TaskList(ctx, []string{})
 	})
 	if err != nil {
 		t.Fatalf("unexpected error with default format: %v", err)
 	}
-	if !strings.Contains(outTSV, "id\tproject\tstatus\tpriority\ttitle") {
-		t.Errorf("expected TSV header row with tabs, got:\n%s", outTSV)
+	wantCSV := "id,project,status,title\n" +
+		"3,-,pending,\"Title, with \"\"quotes\"\"\"\n" +
+		"1,PROJ,pending,\"First Task\"\n" +
+		"2,PROJ,pending,\"Second Task\"\n"
+	if outCSV != wantCSV {
+		t.Errorf("expected CSV output:\n%q\ngot:\n%q", wantCSV, outCSV)
+	}
+	records, err := csv.NewReader(strings.NewReader(outCSV)).ReadAll()
+	if err != nil {
+		t.Fatalf("expected valid RFC 4180 CSV, got parse error: %v", err)
+	}
+	if len(records) != 4 || records[1][3] != `Title, with "quotes"` {
+		t.Errorf("unexpected parsed CSV records: %#v", records)
 	}
 }
 

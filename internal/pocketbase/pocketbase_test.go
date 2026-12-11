@@ -1,0 +1,503 @@
+package pocketbase
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"task-cli/internal/store"
+)
+
+// fakePB is an in-memory PocketBase v0.23+ HTTP server for unit tests.
+type fakePB struct {
+	mu             sync.Mutex
+	token          string
+	allowSetup     bool
+	collections    map[string]collectionRecord
+	projects       map[string]projectRecord
+	tasks          map[string]taskRecord
+	nextRecID      int
+	seqConflictRem int // number of times POST /tasks returns a seq unique conflict
+	createdCols    []string
+}
+
+func newFakePB(token string, preCreateCollections bool) *fakePB {
+	f := &fakePB{
+		token:       token,
+		allowSetup:  true,
+		collections: make(map[string]collectionRecord),
+		projects:    make(map[string]projectRecord),
+		tasks:       make(map[string]taskRecord),
+	}
+	if preCreateCollections {
+		f.collections[projectsCollection] = collectionRecord{ID: "pbc_projects", Name: projectsCollection}
+		f.collections[tasksCollection] = collectionRecord{ID: "pbc_tasks", Name: tasksCollection}
+	}
+	return f
+}
+
+func (f *fakePB) newID(prefix string) string {
+	f.nextRecID++
+	return fmt.Sprintf("%s_%04d", prefix, f.nextRecID)
+}
+
+func (f *fakePB) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if r.Header.Get("Authorization") != "Bearer "+f.token {
+		writePBError(w, http.StatusUnauthorized, "invalid token", nil)
+		return
+	}
+
+	path := r.URL.Path
+	switch {
+	case path == "/api/collections" && r.Method == http.MethodPost:
+		if !f.allowSetup {
+			writePBError(w, http.StatusForbidden, "only superusers can perform this action", nil)
+			return
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writePBError(w, http.StatusBadRequest, "bad json", nil)
+			return
+		}
+		name, _ := body["name"].(string)
+		col := collectionRecord{ID: "pbc_" + name, Name: name}
+		f.collections[name] = col
+		f.createdCols = append(f.createdCols, name)
+		writeJSON(w, http.StatusOK, col)
+
+	case strings.HasPrefix(path, "/api/collections/") && !strings.Contains(strings.TrimPrefix(path, "/api/collections/"), "/"):
+		if !f.allowSetup {
+			writePBError(w, http.StatusForbidden, "only superusers can perform this action", nil)
+			return
+		}
+		name := strings.TrimPrefix(path, "/api/collections/")
+		col, ok := f.collections[name]
+		if !ok {
+			writePBError(w, http.StatusNotFound, "The requested resource wasn't found.", nil)
+			return
+		}
+		writeJSON(w, http.StatusOK, col)
+
+	case path == "/api/collections/projects/records":
+		if _, ok := f.collections[projectsCollection]; !ok {
+			writePBError(w, http.StatusNotFound, "Missing collection context.", nil)
+			return
+		}
+		f.handleProjects(w, r)
+
+	case strings.HasPrefix(path, "/api/collections/projects/records/"):
+		if _, ok := f.collections[projectsCollection]; !ok {
+			writePBError(w, http.StatusNotFound, "Missing collection context.", nil)
+			return
+		}
+		id := strings.TrimPrefix(path, "/api/collections/projects/records/")
+		f.handleProjectByID(w, r, id)
+
+	case path == "/api/collections/tasks/records":
+		if _, ok := f.collections[tasksCollection]; !ok {
+			writePBError(w, http.StatusNotFound, "Missing collection context.", nil)
+			return
+		}
+		f.handleTasks(w, r)
+
+	case strings.HasPrefix(path, "/api/collections/tasks/records/"):
+		if _, ok := f.collections[tasksCollection]; !ok {
+			writePBError(w, http.StatusNotFound, "Missing collection context.", nil)
+			return
+		}
+		id := strings.TrimPrefix(path, "/api/collections/tasks/records/")
+		f.handleTaskByID(w, r, id)
+
+	default:
+		writePBError(w, http.StatusNotFound, "not found", nil)
+	}
+}
+
+func (f *fakePB) handleProjects(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		items := make([]projectRecord, 0, len(f.projects))
+		for _, p := range f.projects {
+			items = append(items, p)
+		}
+		writeJSON(w, http.StatusOK, listResponse[projectRecord]{
+			Page: 1, PerPage: 500, TotalItems: len(items), TotalPages: 1, Items: items,
+		})
+	case http.MethodPost:
+		var body struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		for _, p := range f.projects {
+			if strings.EqualFold(p.Name, body.Name) {
+				writePBError(w, http.StatusBadRequest, "Failed to create record.", map[string]map[string]any{
+					"name": {"code": "validation_not_unique"},
+				})
+				return
+			}
+		}
+		ts := time.Now().UTC().Format("2006-01-02 15:04:05.000Z")
+		rec := projectRecord{
+			ID:          f.newID("prj"),
+			Name:        body.Name,
+			Description: body.Description,
+			Created:     ts,
+			Updated:     ts,
+		}
+		f.projects[rec.ID] = rec
+		writeJSON(w, http.StatusOK, rec)
+	}
+}
+
+func (f *fakePB) handleProjectByID(w http.ResponseWriter, r *http.Request, id string) {
+	rec, ok := f.projects[id]
+	if !ok {
+		writePBError(w, http.StatusNotFound, "not found", nil)
+		return
+	}
+	if r.Method == http.MethodPatch {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if name, ok := body["name"].(string); ok {
+			rec.Name = name
+		}
+		if desc, ok := body["description"].(string); ok {
+			rec.Description = desc
+		}
+		rec.Updated = time.Now().UTC().Format("2006-01-02 15:04:05.000Z")
+		f.projects[id] = rec
+		writeJSON(w, http.StatusOK, rec)
+	}
+}
+
+func (f *fakePB) expandTask(t taskRecord, expand string) taskRecord {
+	if strings.Contains(expand, "project") && t.Project != "" {
+		if p, ok := f.projects[t.Project]; ok {
+			cp := p
+			t.Expand.Project = &cp
+		}
+	}
+	return t
+}
+
+func (f *fakePB) handleTasks(w http.ResponseWriter, r *http.Request) {
+	expand := r.URL.Query().Get("expand")
+	switch r.Method {
+	case http.MethodGet:
+		filter := r.URL.Query().Get("filter")
+		sortParam := r.URL.Query().Get("sort")
+		perPage, _ := strconv.Atoi(r.URL.Query().Get("perPage"))
+		if perPage <= 0 {
+			perPage = 500
+		}
+
+		var items []taskRecord
+		for _, t := range f.tasks {
+			if !matchesTaskFilter(t, filter) {
+				continue
+			}
+			items = append(items, f.expandTask(t, expand))
+		}
+		if sortParam == "-seq" {
+			sort.Slice(items, func(i, j int) bool { return items[i].Seq > items[j].Seq })
+		}
+		if len(items) > perPage {
+			items = items[:perPage]
+		}
+		writeJSON(w, http.StatusOK, listResponse[taskRecord]{
+			Page: 1, PerPage: perPage, TotalItems: len(items), TotalPages: 1, Items: items,
+		})
+
+	case http.MethodPost:
+		if f.seqConflictRem > 0 {
+			f.seqConflictRem--
+			writePBError(w, http.StatusBadRequest, "Failed to create record.", map[string]map[string]any{
+				"seq": {"code": "validation_not_unique"},
+			})
+			return
+		}
+		var body struct {
+			Seq         int64  `json:"seq"`
+			Title       string `json:"title"`
+			Description string `json:"description"`
+			Status      string `json:"status"`
+			Priority    string `json:"priority"`
+			Project     string `json:"project"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		for _, existing := range f.tasks {
+			if existing.Seq == body.Seq {
+				writePBError(w, http.StatusBadRequest, "Failed to create record.", map[string]map[string]any{
+					"seq": {"code": "validation_not_unique"},
+				})
+				return
+			}
+		}
+		ts := time.Now().UTC().Format("2006-01-02 15:04:05.000Z")
+		rec := taskRecord{
+			ID:          f.newID("tsk"),
+			Seq:         body.Seq,
+			Title:       body.Title,
+			Description: body.Description,
+			Status:      body.Status,
+			Priority:    body.Priority,
+			Project:     body.Project,
+			Created:     ts,
+			Updated:     ts,
+		}
+		f.tasks[rec.ID] = rec
+		writeJSON(w, http.StatusOK, f.expandTask(rec, expand))
+	}
+}
+
+func (f *fakePB) handleTaskByID(w http.ResponseWriter, r *http.Request, id string) {
+	rec, ok := f.tasks[id]
+	if !ok {
+		writePBError(w, http.StatusNotFound, "not found", nil)
+		return
+	}
+	if r.Method == http.MethodPatch {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if v, ok := body["title"].(string); ok {
+			rec.Title = v
+		}
+		if v, ok := body["description"].(string); ok {
+			rec.Description = v
+		}
+		if v, ok := body["status"].(string); ok {
+			rec.Status = v
+		}
+		if v, ok := body["priority"].(string); ok {
+			rec.Priority = v
+		}
+		if v, ok := body["project"].(string); ok {
+			rec.Project = v
+		}
+		if v, ok := body["deleted"].(string); ok {
+			rec.Deleted = v
+		}
+		rec.Updated = time.Now().UTC().Format("2006-01-02 15:04:05.000Z")
+		f.tasks[id] = rec
+		writeJSON(w, http.StatusOK, f.expandTask(rec, r.URL.Query().Get("expand")))
+	}
+}
+
+func matchesTaskFilter(t taskRecord, filter string) bool {
+	filter = strings.TrimSpace(filter)
+	if filter == "" {
+		return true
+	}
+	if strings.HasPrefix(filter, "seq = ") {
+		want, _ := strconv.ParseInt(strings.TrimPrefix(filter, "seq = "), 10, 64)
+		return t.Seq == want
+	}
+	if filter == `status != "deleted"` {
+		return t.Status != "deleted"
+	}
+	if strings.HasPrefix(filter, `status = "`) && strings.HasSuffix(filter, `"`) {
+		want := strings.TrimSuffix(strings.TrimPrefix(filter, `status = "`), `"`)
+		return t.Status == want
+	}
+	return true
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writePBError(w http.ResponseWriter, status int, msg string, data map[string]map[string]any) {
+	writeJSON(w, status, pbError{Status: status, Message: msg, Data: data})
+}
+
+// -----------------------------------------------------------------------------
+// Tests
+// -----------------------------------------------------------------------------
+
+func TestLazyAutoSetup(t *testing.T) {
+	pb := newFakePB("super-token", false)
+	srv := httptest.NewServer(pb)
+	defer srv.Close()
+
+	s, err := Open(srv.URL, "super-token")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	// First operation triggers lazy auto-setup for both collections.
+	projects, err := s.ListProjects()
+	if err != nil {
+		t.Fatalf("ListProjects: %v", err)
+	}
+	if len(projects) != 0 {
+		t.Fatalf("expected 0 projects, got %d", len(projects))
+	}
+	if len(pb.createdCols) != 2 || pb.createdCols[0] != projectsCollection || pb.createdCols[1] != tasksCollection {
+		t.Fatalf("created collections = %v, want [projects tasks]", pb.createdCols)
+	}
+	if !s.schemaEnsured {
+		t.Fatalf("expected schemaEnsured = true")
+	}
+}
+
+func TestLazyAutoSetupRequiresSuperuser(t *testing.T) {
+	pb := newFakePB("regular-token", false)
+	pb.allowSetup = false
+	srv := httptest.NewServer(pb)
+	defer srv.Close()
+
+	s, err := Open(srv.URL, "regular-token")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	_, err = s.ListProjects()
+	if err == nil || !strings.Contains(err.Error(), "superuser token") {
+		t.Fatalf("expected superuser error, got %v", err)
+	}
+}
+
+func TestProjectsCRUD(t *testing.T) {
+	pb := newFakePB("tok", true)
+	srv := httptest.NewServer(pb)
+	defer srv.Close()
+
+	s, _ := Open(srv.URL, "tok")
+
+	if _, err := s.AddProject(".hidden", ""); !errors.Is(err, store.ErrInvalidProjectName) {
+		t.Fatalf("expected ErrInvalidProjectName, got %v", err)
+	}
+
+	p, err := s.AddProject("Work", "Daily tasks")
+	if err != nil {
+		t.Fatalf("AddProject: %v", err)
+	}
+	if p.Name != "Work" || p.Description != "Daily tasks" {
+		t.Fatalf("unexpected project: %+v", p)
+	}
+
+	// Case-insensitive duplicate rejected.
+	if _, err := s.AddProject("work", ""); !errors.Is(err, store.ErrProjectExists) {
+		t.Fatalf("expected ErrProjectExists, got %v", err)
+	}
+
+	// Case-insensitive lookup.
+	got, err := s.GetProject("WORK")
+	if err != nil || got.Name != "Work" {
+		t.Fatalf("GetProject: %+v, %v", got, err)
+	}
+
+	// Case-only rename allowed.
+	renamed, err := s.RenameProject("Work", "work")
+	if err != nil || renamed.Name != "work" {
+		t.Fatalf("RenameProject case-only: %+v, %v", renamed, err)
+	}
+
+	// Update description.
+	updated, err := s.SetProjectDescription("work", "Updated desc")
+	if err != nil || updated.Description != "Updated desc" {
+		t.Fatalf("SetProjectDescription: %+v, %v", updated, err)
+	}
+
+	// Sorting.
+	_, _ = s.AddProject("Alpha", "")
+	list, err := s.ListProjects()
+	if err != nil || len(list) != 2 || list[0].Name != "Alpha" || list[1].Name != "work" {
+		t.Fatalf("ListProjects: %+v, %v", list, err)
+	}
+}
+
+func TestTasksCRUDAndSeq(t *testing.T) {
+	pb := newFakePB("tok", false) // also exercises lazy setup on Add
+	srv := httptest.NewServer(pb)
+	defer srv.Close()
+
+	s, _ := Open(srv.URL, "tok")
+
+	if _, err := s.AddProject("Backend", "API"); err != nil {
+		t.Fatalf("AddProject: %v", err)
+	}
+
+	t1, err := s.Add("First task", "Details", "backend", store.PriorityHigh)
+	if err != nil {
+		t.Fatalf("Add t1: %v", err)
+	}
+	if t1.ID != 1 || t1.ProjectName != "Backend" || t1.Priority != store.PriorityHigh || t1.Status != store.StatusPending {
+		t.Fatalf("unexpected t1: %+v", t1)
+	}
+
+	// Simulate a seq conflict on the first attempt to verify retry logic.
+	pb.seqConflictRem = 1
+	t2, err := s.Add("Root task", "", "", "")
+	if err != nil {
+		t.Fatalf("Add t2 with retry: %v", err)
+	}
+	if t2.ID != 2 || t2.ProjectName != "" || t2.Priority != store.PriorityMedium {
+		t.Fatalf("unexpected t2: %+v", t2)
+	}
+
+	// Rename project -> tasks automatically show new project name via relation expand.
+	if _, err := s.RenameProject("Backend", "Core"); err != nil {
+		t.Fatalf("RenameProject: %v", err)
+	}
+	got1, err := s.GetTask(1)
+	if err != nil || got1.ProjectName != "Core" {
+		t.Fatalf("GetTask after project rename: %+v, %v", got1, err)
+	}
+
+	// Status change & list filtering.
+	if _, err := s.SetStatus(1, store.StatusInProgress); err != nil {
+		t.Fatalf("SetStatus: %v", err)
+	}
+	inProg, err := s.List("in-progress", "")
+	if err != nil || len(inProg) != 1 || inProg[0].ID != 1 {
+		t.Fatalf("List in-progress: %+v, %v", inProg, err)
+	}
+	byProj, err := s.List("", "core")
+	if err != nil || len(byProj) != 1 || byProj[0].ID != 1 {
+		t.Fatalf("List by project: %+v, %v", byProj, err)
+	}
+
+	// UpdateTask: move to root and update title.
+	upd, err := s.UpdateTask(1, func(tk *store.Task) error {
+		tk.Title = "Renamed task"
+		tk.ProjectName = ""
+		return nil
+	})
+	if err != nil || upd.Title != "Renamed task" || upd.ProjectName != "" {
+		t.Fatalf("UpdateTask: %+v, %v", upd, err)
+	}
+
+	// Soft delete & immutability.
+	if err := s.Delete(2); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if _, err := s.GetTask(2); !errors.Is(err, store.ErrTaskNotFound) {
+		t.Fatalf("GetTask deleted: expected ErrTaskNotFound, got %v", err)
+	}
+	if _, err := s.GetMutableTask(2); !errors.Is(err, store.ErrTaskImmutable) {
+		t.Fatalf("GetMutableTask deleted: expected ErrTaskImmutable, got %v", err)
+	}
+	if _, err := s.SetStatus(2, store.StatusDone); !errors.Is(err, store.ErrTaskImmutable) {
+		t.Fatalf("SetStatus deleted: expected ErrTaskImmutable, got %v", err)
+	}
+
+	// Next task gets seq=3 (never reuses deleted seq=2).
+	t3, err := s.Add("Third task", "", "", store.PriorityLow)
+	if err != nil || t3.ID != 3 {
+		t.Fatalf("Add t3: %+v, %v", t3, err)
+	}
+}

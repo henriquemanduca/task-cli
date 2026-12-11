@@ -69,15 +69,15 @@ func TestTaskList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "id\tproject\tstatus\tpriority\ttitle\n" +
-		"0002\tALPHA\tpending\tmedium\tAlpha task\n" +
-		"0001\tBETA\tpending\tmedium\tBeta task\n"
+	want := "id,project,status,title\n" +
+		"2,ALPHA,pending,\"Alpha task\"\n" +
+		"1,BETA,pending,\"Beta task\"\n"
 	if out != want {
 		t.Errorf("default list:\n%q\nwant:\n%q", out, want)
 	}
 
 	out, _ = captureStdout(func() error { return TaskList(ctx, []string{"--done", "-n"}) })
-	if out != "0004\tALPHA\tdone\tmedium\tDone task\n" {
+	if out != "4,ALPHA,done,\"Done task\"\n" {
 		t.Errorf("done list: %q", out)
 	}
 

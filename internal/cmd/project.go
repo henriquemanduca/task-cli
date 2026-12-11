@@ -93,7 +93,7 @@ func (a *ProjectListAction) Parse(ctx *Context, args []string) (ProjectListArgs,
 	pCmd := flag.NewFlagSet("project-list", flag.ContinueOnError)
 	var showDesc, noHeader bool
 	var format string
-	defaultFormat := FormatTSV
+	defaultFormat := FormatCSV
 	if ctx != nil && ctx.Format != "" {
 		defaultFormat = ctx.Format
 	}
@@ -103,7 +103,7 @@ func (a *ProjectListAction) Parse(ctx *Context, args []string) (ProjectListArgs,
 	pCmd.BoolVar(&showDesc, "description", false, "Include description column")
 	pCmd.BoolVar(&noHeader, "n", false, "Suppress header row")
 	pCmd.BoolVar(&noHeader, "no-header", false, "Suppress header row")
-	pCmd.StringVar(&format, "format", defaultFormat, "Output format (tsv, table)")
+	pCmd.StringVar(&format, "format", defaultFormat, "Output format (csv, table)")
 	pCmd.StringVar(&format, "F", defaultFormat, "Output format (shorthand)")
 
 	flagArgs, _ := splitFlagsAndPosArgs(args, map[string]bool{
@@ -145,13 +145,13 @@ func (a *ProjectListAction) Format(ctx *Context, w io.Writer, res *ProjectListRe
 		}
 		rows = append(rows, row)
 	}
-	return printOutput(w, res.Format, res.NoHeader, cols, rows)
+	return printOutput(w, res.Format, res.NoHeader, cols, rows, "description")
 }
 
 // ProjectListHandler is the standardized handler instance for ProjectListAction.
 var ProjectListHandler = NewActionHandler(&ProjectListAction{})
 
-// ProjectList lists all projects in TSV or table format.
+// ProjectList lists all projects in CSV or table format.
 func ProjectList(ctx *Context, args []string) error {
 	return ProjectListHandler.Run(ctx, args)
 }

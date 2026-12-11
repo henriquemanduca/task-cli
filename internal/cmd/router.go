@@ -273,7 +273,7 @@ func NewRootCommand() *Command {
 		&Command{
 			Name:        "list",
 			Aliases:     []string{"ls"},
-			Description: "List all projects (default: TSV; -F table for formatted view)",
+			Description: "List all projects (default: CSV; -F table for formatted view)",
 			Usage:       "task-cli project list [-d] [-n] [-F <fmt>]",
 			Run:         ProjectList,
 		},
@@ -309,7 +309,7 @@ func NewRootCommand() *Command {
 		&Command{
 			Name:        "list",
 			Aliases:     []string{"ls"},
-			Description: "List tasks (default: TSV, pending; -F table for formatted view)",
+			Description: "List tasks (default: CSV, pending; -F table for formatted view)",
 			Usage:       "task-cli task list [status] [-p <project>] [-a] [--done] [-t] [-n] [-F <fmt>]",
 			Run:         TaskList,
 		},

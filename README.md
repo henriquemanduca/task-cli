@@ -53,19 +53,41 @@ Free-form Markdown description.
 macOS/Windows, the OS user config dir). The file is optional.
 
 ```yaml
-vault: ~/.task-cli-vault   # default; ~, $VARS and paths relative to the config file work
+backend: vault               # "vault" (default) | "pocketbase"
+vault: ~/.task-cli-vault     # ~, $VARS and paths relative to the config file work
+
+# Used when backend is "pocketbase":
+pocketbase:
+  url: http://127.0.0.1:8090
+  token: $TASK_CLI_PB_TOKEN  # superuser token (auto-creates collections on first use)
 ```
 
 `task-cli config` opens this file in `$EDITOR` (then `$VISUAL`, default `nano`),
 creating it from a commented template if it does not exist, and validates it when
-the editor closes. It never opens the vault, so it works even with a broken config.
+the editor closes. It never opens the storage backend, so it works even with a broken config.
 
 Per-vault settings live in `<vault>/.task-cli.yaml`, which travels with the vault.
 Today it only holds `next_id` (the ID counter); the CLI updates that key and keeps
 comments and other keys intact.
 
-Overrides (mainly for tests): `TASK_CLI_CONFIG=<file>` selects another config file;
-`TASK_CLI_VAULT=<dir>` or the hidden global flag `--vault <dir>` select the vault directly.
+### PocketBase backend
+
+When `backend: pocketbase` is configured (PocketBase v0.23+):
+
+- Authentication uses a token (`pocketbase.token` or `TASK_CLI_PB_TOKEN`). Using a
+  superuser impersonation token allows **lazy auto-setup**: on the first request that
+  hits missing collections, `task-cli` automatically creates the `projects` and `tasks`
+  collections (with a unique integer `seq` field on `tasks` so numeric task IDs work
+  identically to the local vault).
+- Soft-deleted tasks stay in the `tasks` collection with `status = "deleted"` and a
+  `deleted` timestamp, excluded from all queries and immutable.
+- `task edit <id>` renders the task to a temporary Markdown file, opens it in `$EDITOR`,
+  and saves changes back to PocketBase.
+
+Overrides (mainly for tests and scripting): `TASK_CLI_CONFIG=<file>` selects another
+config file; `TASK_CLI_BACKEND=vault|pocketbase`, `TASK_CLI_PB_URL`, and
+`TASK_CLI_PB_TOKEN` override backend settings; `TASK_CLI_VAULT=<dir>` or the hidden
+global flag `--vault <dir>` force the local vault backend directly.
 
 ## Commands
 
@@ -93,7 +115,7 @@ task-cli task prio 3 urgent
 task-cli task delete 3                                        # move to .trash (status: deleted)
 ```
 
-Global flags: `-F/--format tsv|table` (anywhere in the command line), `-h/--help`,
+Global flags: `-F/--format csv|table` (anywhere in the command line), `-h/--help`,
 `-v/--version`. `task-cli help <command>` shows help for a subcommand.
 
 ## Rules
@@ -103,12 +125,14 @@ Global flags: `-F/--format tsv|table` (anywhere in the command line), `-h/--help
 - `delete` moves the task to `<vault>/.trash/[<project>/]` (same file name, marked
   `status: deleted` + `deleted:` date). Trashed tasks are invisible to every command;
   their IDs are never reused. To restore one, move the file back and set its status.
-- `list` output is TSV with a header by default (`-n` hides it). Nothing is printed
-  when there are no rows.
+- `list` output is CSV with a header by default (`-n` hides it; `title` in `task list`
+  and non-empty `description` in `project list -d` are always quoted). Nothing is
+  printed when there are no rows.
 
 ```
-# task list columns:    id  project  status  priority  title  [created_at]
-# project list columns: name  [description]
+# task list columns (csv):   id, project, status, title [, created_at]
+# task list columns (table): ID  PROJECT  STATUS  PRIORITY  TITLE  [CREATED_AT]
+# project list columns:      name [, description]
 ```
 
 ## Build & test

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"task-cli/internal/config"
+	"task-cli/internal/pocketbase"
 	"task-cli/internal/vault"
 )
 
@@ -126,15 +127,44 @@ func ResolveContext(args []string) (*Context, []string, error) {
 		return ctx, remaining, nil
 	}
 
-	vaultPath, err := ResolveVaultPath(gf.VaultPath)
+	// Explicit --vault flag or TASK_CLI_VAULT env forces the local vault backend.
+	if strings.TrimSpace(gf.VaultPath) != "" || strings.TrimSpace(os.Getenv("TASK_CLI_VAULT")) != "" {
+		vaultPath, err := ResolveVaultPath(gf.VaultPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		s, err := vault.Open(vaultPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		ctx.Store = s
+		ctx.VaultPath = vaultPath
+		return ctx, remaining, nil
+	}
+
+	cfgPath, err := config.Path()
 	if err != nil {
 		return nil, nil, err
 	}
-	store, err := vault.Open(vaultPath)
+	cfg, err := config.Load(cfgPath)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("config error: %w", err)
 	}
-	ctx.Store = store
-	ctx.VaultPath = vaultPath
+
+	switch cfg.Backend {
+	case config.BackendPocketBase:
+		s, err := pocketbase.Open(cfg.PocketBase.URL, cfg.PocketBase.Token)
+		if err != nil {
+			return nil, nil, err
+		}
+		ctx.Store = s
+	default:
+		s, err := vault.Open(cfg.Vault)
+		if err != nil {
+			return nil, nil, err
+		}
+		ctx.Store = s
+		ctx.VaultPath = cfg.Vault
+	}
 	return ctx, remaining, nil
 }

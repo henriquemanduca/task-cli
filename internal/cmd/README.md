@@ -9,7 +9,7 @@ Command-line routing, global flag handling and the `project`/`task` command hand
   `ResolveVaultPath` (`--vault` > `TASK_CLI_VAULT` > config file > default) and `ResolveContext`.
 - `router.go`: `Command` tree, help output and `NewRootCommand` (the command registry).
 - `handler.go`: `Action` (Parse → Execute → Format) and `ActionHandler`.
-- `project.go`, `task.go`, `config.go`: command handlers. `editor.go`: `openInEditor`. `format.go`: TSV/table output.
+- `project.go`, `task.go`, `config.go`: command handlers. `editor.go`: `openInEditor`. `format.go`: CSV/table output.
 
 ## Invariants
 

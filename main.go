@@ -26,12 +26,12 @@ func printUsage() {
 	fmt.Println("  help [command]                        Show help for a command")
 	fmt.Println("  version                               Display CLI version")
 	fmt.Println("\nGlobal Options:")
-	fmt.Println("  -F, --format <format>                 Output format: tsv (default), table")
+	fmt.Println("  -F, --format <format>                 Output format: csv (default), table")
 	fmt.Println("  -v, --version                         Display CLI version")
 	fmt.Println("  -h, --help                            Display this help message")
 	fmt.Println("\nStorage:")
-	fmt.Println("  Tasks are Markdown files in a vault folder (projects are subfolders).")
-	fmt.Println("  Config: ~/.config/task-cli/config.yaml  (vault: ~/.task-cli-vault)")
+	fmt.Println("  Backends: vault (default, local Markdown files) or pocketbase (remote PocketBase v0.23+).")
+	fmt.Println("  Config: ~/.config/task-cli/config.yaml  (backend: vault | pocketbase)")
 }
 
 func main() {

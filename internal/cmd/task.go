@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"task-cli/internal/store"
 	"task-cli/internal/vault"
 )
 
@@ -213,7 +214,7 @@ func (a *TaskListAction) Parse(ctx *Context, args []string) (TaskListArgs, error
 	var statusFlag string
 	var format string
 
-	defaultFormat := FormatTSV
+	defaultFormat := FormatCSV
 	if ctx != nil && ctx.Format != "" {
 		defaultFormat = ctx.Format
 	}
@@ -226,7 +227,7 @@ func (a *TaskListAction) Parse(ctx *Context, args []string) (TaskListArgs, error
 	listCmd.BoolVar(&showDone, "D", false, "List only completed (done) tasks (shorthand)")
 	listCmd.BoolVar(&noHeader, "n", false, "Suppress header row")
 	listCmd.BoolVar(&noHeader, "no-header", false, "Suppress header row")
-	listCmd.StringVar(&format, "format", defaultFormat, "Output format (tsv, table)")
+	listCmd.StringVar(&format, "format", defaultFormat, "Output format (csv, table)")
 	listCmd.StringVar(&format, "F", defaultFormat, "Output format (shorthand)")
 	listCmd.StringVar(&projectName, "p", "", "Filter tasks by project name (shorthand)")
 	listCmd.StringVar(&projectName, "project", "", "Filter tasks by project name")
@@ -295,13 +296,17 @@ func (a *TaskListAction) Execute(ctx *Context, args TaskListArgs) (*TaskListResu
 	}, nil
 }
 
-// Format renders the tasks list using TSV or table formatting.
+// Format renders the tasks list using CSV or table formatting.
 func (a *TaskListAction) Format(ctx *Context, w io.Writer, res *TaskListResult) error {
 	if len(res.Tasks) == 0 {
 		return nil
 	}
 
-	cols := []string{"id", "project", "status", "priority", "title"}
+	isTable := res.Format == FormatTable
+	cols := []string{"id", "project", "status", "title"}
+	if isTable {
+		cols = []string{"id", "project", "status", "priority", "title"}
+	}
 	if res.ShowTime {
 		cols = append(cols, "created_at")
 	}
@@ -313,12 +318,22 @@ func (a *TaskListAction) Format(ctx *Context, w io.Writer, res *TaskListResult) 
 			proj = "-"
 		}
 
-		row := []string{
-			fmt.Sprintf("%04d", t.ID),
-			proj,
-			string(t.Status),
-			string(t.Priority),
-			cleanOneLine(t.Title),
+		var row []string
+		if isTable {
+			row = []string{
+				fmt.Sprintf("%04d", t.ID),
+				proj,
+				string(t.Status),
+				string(t.Priority),
+				cleanOneLine(t.Title),
+			}
+		} else {
+			row = []string{
+				strconv.FormatInt(t.ID, 10),
+				proj,
+				string(t.Status),
+				cleanOneLine(t.Title),
+			}
 		}
 
 		if res.ShowTime {
@@ -328,7 +343,7 @@ func (a *TaskListAction) Format(ctx *Context, w io.Writer, res *TaskListResult) 
 		rows = append(rows, row)
 	}
 
-	return printOutput(w, res.Format, res.NoHeader, cols, rows)
+	return printOutput(w, res.Format, res.NoHeader, cols, rows, "title")
 }
 
 // TaskListHandler is the standardized handler instance for TaskListAction.
@@ -607,34 +622,89 @@ func (a *TaskEditAction) Parse(ctx *Context, args []string) (TaskEditArgs, error
 	return TaskEditArgs{ID: id}, nil
 }
 
-// Execute opens the task's Markdown file directly in the user's editor.
+// Execute opens the task in the user's editor. For local vault tasks it edits
+// the Markdown file directly; for remote backends it uses a temporary Markdown
+// file and persists changes via UpdateTask.
 func (a *TaskEditAction) Execute(ctx *Context, args TaskEditArgs) (*TaskEditResult, error) {
 	t, err := ctx.Store.GetMutableTask(args.ID)
 	if err != nil {
 		return nil, taskError(args.ID, "edit", err)
 	}
 
-	before, err := os.ReadFile(t.Path)
-	if err != nil {
-		return nil, fmt.Errorf("reading task file: %w", err)
+	if t.Path != "" {
+		before, err := os.ReadFile(t.Path)
+		if err != nil {
+			return nil, fmt.Errorf("reading task file: %w", err)
+		}
+
+		if err := openInEditor(t.Path); err != nil {
+			return nil, err
+		}
+
+		after, err := os.ReadFile(t.Path)
+		if err != nil {
+			return nil, fmt.Errorf("reading task file: %w", err)
+		}
+		if string(before) == string(after) {
+			return &TaskEditResult{ID: args.ID, Changed: false}, nil
+		}
+
+		// Re-save through the vault to validate the file, bump "updated" and
+		// rename it if the title heading changed.
+		if _, err := ctx.Store.UpdateTask(args.ID, func(*vault.Task) error { return nil }); err != nil {
+			return nil, fmt.Errorf("task file saved but could not be re-read (%s): %w", t.Path, err)
+		}
+		return &TaskEditResult{ID: args.ID, Changed: true}, nil
 	}
 
-	if err := openInEditor(t.Path); err != nil {
+	before, err := store.RenderTaskMarkdown(t)
+	if err != nil {
+		return nil, fmt.Errorf("rendering task for edit: %w", err)
+	}
+	tmp, err := os.CreateTemp("", fmt.Sprintf("task-cli-%04d-*.md", t.ID))
+	if err != nil {
+		return nil, fmt.Errorf("creating temp file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+
+	if _, err := tmp.Write(before); err != nil {
+		tmp.Close()
+		return nil, fmt.Errorf("writing temp task file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, fmt.Errorf("closing temp task file: %w", err)
+	}
+
+	if err := openInEditor(tmpPath); err != nil {
 		return nil, err
 	}
 
-	after, err := os.ReadFile(t.Path)
+	after, err := os.ReadFile(tmpPath)
 	if err != nil {
-		return nil, fmt.Errorf("reading task file: %w", err)
+		return nil, fmt.Errorf("reading temp task file: %w", err)
 	}
 	if string(before) == string(after) {
 		return &TaskEditResult{ID: args.ID, Changed: false}, nil
 	}
 
-	// Re-save through the vault to validate the file, bump "updated" and
-	// rename it if the title heading changed.
-	if _, err := ctx.Store.UpdateTask(args.ID, func(*vault.Task) error { return nil }); err != nil {
-		return nil, fmt.Errorf("task file saved but could not be re-read (%s): %w", t.Path, err)
+	parsed, err := store.ParseTaskMarkdown(after)
+	if err != nil {
+		return nil, fmt.Errorf("parsing edited task: %w", err)
+	}
+	if parsed.Status == store.StatusDeleted {
+		return nil, fmt.Errorf("invalid status %q in edited task (use 'task delete' to delete)", parsed.Status)
+	}
+
+	_, err = ctx.Store.UpdateTask(args.ID, func(tk *store.Task) error {
+		tk.Title = parsed.Title
+		tk.Description = parsed.Description
+		tk.Status = parsed.Status
+		tk.Priority = parsed.Priority
+		return nil
+	})
+	if err != nil {
+		return nil, taskError(args.ID, "edit", err)
 	}
 	return &TaskEditResult{ID: args.ID, Changed: true}, nil
 }

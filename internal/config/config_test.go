@@ -10,12 +10,15 @@ import (
 func TestLoad(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("TASK_CLI_BACKEND", "")
+	t.Setenv("TASK_CLI_PB_URL", "")
+	t.Setenv("TASK_CLI_PB_TOKEN", "")
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 
 	// Missing file → default vault in $HOME.
 	cfg, err := Load(path)
-	if err != nil || cfg.Vault != filepath.Join(home, ".task-cli-vault") {
+	if err != nil || cfg.Vault != filepath.Join(home, ".task-cli-vault") || cfg.Backend != BackendVault {
 		t.Fatalf("default: got %+v, %v", cfg, err)
 	}
 
@@ -32,7 +35,7 @@ func TestLoad(t *testing.T) {
 			t.Fatal(err)
 		}
 		cfg, err := Load(path)
-		if err != nil || cfg.Vault != want {
+		if err != nil || cfg.Vault != want || cfg.Backend != BackendVault {
 			t.Errorf("%q: got %+v, %v; want %s", content, cfg, err, want)
 		}
 	}
@@ -43,6 +46,91 @@ func TestLoad(t *testing.T) {
 	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "valt") {
 		t.Errorf("expected unknown key error, got %v", err)
 	}
+}
+
+func TestLoadPocketBase(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("TASK_CLI_BACKEND", "")
+	t.Setenv("TASK_CLI_PB_URL", "")
+	t.Setenv("TASK_CLI_PB_TOKEN", "")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+
+	t.Run("valid pocketbase config", func(t *testing.T) {
+		content := "backend: pocketbase\npocketbase:\n  url: https://pb.example.com/\n  token: secret-token\n"
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.Backend != BackendPocketBase {
+			t.Errorf("backend = %q, want %q", cfg.Backend, BackendPocketBase)
+		}
+		if cfg.PocketBase.URL != "https://pb.example.com" {
+			t.Errorf("url = %q, want trimmed URL", cfg.PocketBase.URL)
+		}
+		if cfg.PocketBase.Token != "secret-token" {
+			t.Errorf("token = %q, want secret-token", cfg.PocketBase.Token)
+		}
+	})
+
+	t.Run("missing url", func(t *testing.T) {
+		content := "backend: pocketbase\npocketbase:\n  token: secret\n"
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "pocketbase.url") {
+			t.Errorf("expected missing url error, got %v", err)
+		}
+	})
+
+	t.Run("invalid url scheme", func(t *testing.T) {
+		content := "backend: pocketbase\npocketbase:\n  url: ftp://pb.example.com\n  token: secret\n"
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "invalid pocketbase.url") {
+			t.Errorf("expected invalid url error, got %v", err)
+		}
+	})
+
+	t.Run("missing token", func(t *testing.T) {
+		content := "backend: pocketbase\npocketbase:\n  url: https://pb.example.com\n"
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "pocketbase.token") {
+			t.Errorf("expected missing token error, got %v", err)
+		}
+	})
+
+	t.Run("env overrides", func(t *testing.T) {
+		if err := os.WriteFile(path, []byte("backend: vault\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("TASK_CLI_BACKEND", "pocketbase")
+		t.Setenv("TASK_CLI_PB_URL", "http://127.0.0.1:8090/")
+		t.Setenv("TASK_CLI_PB_TOKEN", "env-token")
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.Backend != BackendPocketBase || cfg.PocketBase.URL != "http://127.0.0.1:8090" || cfg.PocketBase.Token != "env-token" {
+			t.Errorf("unexpected cfg: %+v", cfg)
+		}
+	})
+
+	t.Run("invalid backend", func(t *testing.T) {
+		if err := os.WriteFile(path, []byte("backend: sqlite\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "invalid backend") {
+			t.Errorf("expected invalid backend error, got %v", err)
+		}
+	})
 }
 
 func TestPath(t *testing.T) {

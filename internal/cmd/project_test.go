@@ -80,7 +80,7 @@ func TestProjectList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	want := "name\tdescription\nalpha\t-\nManual Folder\t-\nZed\tzed desc\n"
+	want := "name,description\nalpha,-\nManual Folder,-\nZed,\"zed desc\"\n"
 	if out != want {
 		t.Errorf("unexpected list output:\n%q\nwant:\n%q", out, want)
 	}
@@ -191,7 +191,7 @@ func TestProjectHierarchicalRouting(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	out, err := captureStdout(func() error { return Root.Execute(ctx, []string{"project", "ls", "-d"}) })
-	if err != nil || !strings.Contains(out, "Back log\tBacklog items") {
+	if err != nil || !strings.Contains(out, "Back log,\"Backlog items\"") {
 		t.Fatalf("expected project in list, got %q (err %v)", out, err)
 	}
 	out, err = captureStdout(func() error { return Root.Execute(ctx, []string{"project", "show", "back log"}) })

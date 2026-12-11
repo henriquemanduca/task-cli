@@ -3,7 +3,11 @@
 // Location: $TASK_CLI_CONFIG, or <os.UserConfigDir()>/task-cli/config.yaml
 // (~/.config/task-cli/config.yaml on Linux). A missing file means defaults.
 //
+//	backend: vault # vault (default) | pocketbase
 //	vault: ~/.task-cli-vault
+//	pocketbase:
+//	  url: https://pb.example.com
+//	  token: $TASK_CLI_PB_TOKEN
 package config
 
 import (
@@ -11,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,9 +26,23 @@ import (
 // DefaultVault is used when no vault is configured.
 const DefaultVault = "~/.task-cli-vault"
 
+// Supported storage backends.
+const (
+	BackendVault      = "vault"
+	BackendPocketBase = "pocketbase"
+)
+
+// PocketBaseConfig holds connection settings for the PocketBase backend.
+type PocketBaseConfig struct {
+	URL   string `yaml:"url"`
+	Token string `yaml:"token"`
+}
+
 // Config is the parsed configuration file.
 type Config struct {
-	Vault string `yaml:"vault"`
+	Backend    string           `yaml:"backend"`
+	Vault      string           `yaml:"vault"`
+	PocketBase PocketBaseConfig `yaml:"pocketbase"`
 }
 
 // Path returns the configuration file location.
@@ -41,6 +60,8 @@ func Path() (string, error) {
 // Load reads the config file at path. A missing file yields the defaults.
 // The vault path is expanded (~, $VARS) and made absolute; relative paths are
 // resolved against the config file's folder.
+// Environment overrides (TASK_CLI_BACKEND, TASK_CLI_PB_URL, TASK_CLI_PB_TOKEN)
+// take precedence over file values.
 func Load(path string) (*Config, error) {
 	cfg := &Config{}
 	data, err := os.ReadFile(path)
@@ -55,6 +76,17 @@ func Load(path string) (*Config, error) {
 		}
 	}
 
+	if envBackend := strings.TrimSpace(os.Getenv("TASK_CLI_BACKEND")); envBackend != "" {
+		cfg.Backend = envBackend
+	}
+	cfg.Backend = strings.ToLower(strings.TrimSpace(cfg.Backend))
+	if cfg.Backend == "" {
+		cfg.Backend = BackendVault
+	}
+	if cfg.Backend != BackendVault && cfg.Backend != BackendPocketBase {
+		return nil, fmt.Errorf("invalid backend %q (valid: %s, %s)", cfg.Backend, BackendVault, BackendPocketBase)
+	}
+
 	if strings.TrimSpace(cfg.Vault) == "" {
 		cfg.Vault = DefaultVault
 	}
@@ -63,7 +95,37 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	cfg.Vault = vault
+
+	cfg.PocketBase.URL = strings.TrimRight(strings.TrimSpace(os.ExpandEnv(cfg.PocketBase.URL)), "/")
+	cfg.PocketBase.Token = strings.TrimSpace(os.ExpandEnv(cfg.PocketBase.Token))
+	if envURL := strings.TrimSpace(os.Getenv("TASK_CLI_PB_URL")); envURL != "" {
+		cfg.PocketBase.URL = strings.TrimRight(envURL, "/")
+	}
+	if envToken := strings.TrimSpace(os.Getenv("TASK_CLI_PB_TOKEN")); envToken != "" {
+		cfg.PocketBase.Token = envToken
+	}
+
+	if cfg.Backend == BackendPocketBase {
+		if err := validatePocketBase(cfg.PocketBase); err != nil {
+			return nil, err
+		}
+	}
+
 	return cfg, nil
+}
+
+func validatePocketBase(pb PocketBaseConfig) error {
+	if pb.URL == "" {
+		return errors.New("pocketbase.url is required when backend is 'pocketbase'")
+	}
+	u, err := url.Parse(pb.URL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("invalid pocketbase.url %q (must be http:// or https://)", pb.URL)
+	}
+	if pb.Token == "" {
+		return errors.New("pocketbase.token is required when backend is 'pocketbase' (or set TASK_CLI_PB_TOKEN)")
+	}
+	return nil
 }
 
 // ExpandPath expands ~ and environment variables and makes p absolute

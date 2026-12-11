@@ -18,9 +18,11 @@ Single-binary Go CLI for task management backed by a **Markdown vault** (folders
 ## Architecture
 
 - `main.go` — global `--version` flag, usage text (`printUsage`), dispatch.
-- `internal/config/config.go` — loads `config.yaml` (`$TASK_CLI_CONFIG` or `os.UserConfigDir()/task-cli/config.yaml`); single key `vault` (default `~/.task-cli-vault`), with `~`/`$VAR` expansion; unknown keys are errors.
-- `internal/vault/vault.go` — storage: projects, tasks, frontmatter parsing/writing, IDs, slugs, atomic writes.
-- `internal/cmd/` — hierarchical command routing via `NewRootCommand` in `router.go`; `task.go`, `project.go` and `config.go` contain handlers; `context.go` resolves global flags and the vault path; `editor.go` has `openInEditor` (shared by `task edit` and `config`).
+- `internal/config/config.go` — loads `config.yaml` (`$TASK_CLI_CONFIG` or `os.UserConfigDir()/task-cli/config.yaml`); supports `backend` (`vault` default | `pocketbase`), `vault` (default `~/.task-cli-vault`, with `~`/`$VAR` expansion), and `pocketbase` (`url`, `token`), plus env overrides (`TASK_CLI_BACKEND`, `TASK_CLI_PB_URL`, `TASK_CLI_PB_TOKEN`); unknown keys are errors.
+- `internal/store/` — domain types (`Task`, `Project`, `Status`, `Priority`), sentinel errors, Markdown render/parse helpers, and the `Store` interface implemented by all backends.
+- `internal/vault/vault.go` — local Markdown vault implementation of `store.Store`: projects, tasks, frontmatter parsing/writing, IDs, slugs, atomic writes.
+- `internal/pocketbase/pocketbase.go` — PocketBase v0.23+ REST API implementation of `store.Store` (stdlib `net/http`, Bearer token auth, lazy collection auto-setup for `projects`/`tasks`, unique integer `seq` field with retry on conflict).
+- `internal/cmd/` — hierarchical command routing via `NewRootCommand` in `router.go`; `task.go`, `project.go` and `config.go` contain handlers; `context.go` resolves global flags and selects the storage backend (`--vault` / `TASK_CLI_VAULT` force local vault); `editor.go` has `openInEditor` (shared by `task edit` and `config`).
 - `task-cli config` opens `config.yaml` in `$EDITOR` (template created if missing), validates it with `config.Load` afterwards, and — like `version`/`help` — is skipped by `ResolveContext`, so it works with a broken config.
 - Adding a command requires a handler `func(*cmd.Context, []string) error`, registration in `NewRootCommand` (`internal/cmd/router.go`), and updates to `README.md`, `main.go:printUsage`, and `skill/task-cli.md` (these are separate and drift easily).
 
@@ -45,7 +47,7 @@ Single-binary Go CLI for task management backed by a **Markdown vault** (folders
 - Tasks with status `deleted` are immutable: status changes and updates (`update`, `edit`, `prio`, etc.) return an error.
 - `task edit` opens the task's `.md` file itself in `$EDITOR`/`$VISUAL` (default `nano`), then re-saves it through the vault (validates it, bumps `updated`, renames on title change).
 - There are no flat top-level aliases (`add`, `done`, `lp`…); only hierarchical routes and their per-node aliases.
-- TSV list commands print no header at all when there are zero rows. Task TSV rows use `cleanOneLine` for title; keep newline/tab stripping when adding fields, and update the header when adding a column.
+- CSV list commands print no header at all when there are zero rows. Task list rows use `cleanOneLine` for title; keep newline/tab stripping when adding fields, and update the header when adding a column. CSV `task list` omits `priority` and uses unpadded IDs (with `title` always quoted), `project list -d` always quotes non-empty `description` values (`-` stays unquoted), while `-F table` keeps `PRIORITY` and 4-digit zero-padded IDs.
 
 ## Tests
 

@@ -28,16 +28,17 @@ import (
 	"unicode"
 
 	"go.yaml.in/yaml/v3"
+	"task-cli/internal/store"
 )
 
 var (
-	ErrProjectExists      = errors.New("project already exists")
-	ErrProjectNotFound    = errors.New("project not found")
-	ErrInvalidProjectName = errors.New("invalid project name")
-	ErrTaskNotFound       = errors.New("task not found")
-	ErrTaskImmutable      = errors.New("cannot modify deleted task")
-	ErrInvalidStatus      = errors.New("invalid status")
-	ErrInvalidPriority    = errors.New("invalid priority")
+	ErrProjectExists      = store.ErrProjectExists
+	ErrProjectNotFound    = store.ErrProjectNotFound
+	ErrInvalidProjectName = store.ErrInvalidProjectName
+	ErrTaskNotFound       = store.ErrTaskNotFound
+	ErrTaskImmutable      = store.ErrTaskImmutable
+	ErrInvalidStatus      = store.ErrInvalidStatus
+	ErrInvalidPriority    = store.ErrInvalidPriority
 )
 
 // ProjectFile is the hidden settings file inside a project folder.
@@ -48,82 +49,46 @@ const ProjectFile = ".project.yaml"
 // every query while their IDs stay reserved.
 const TrashDir = ".trash"
 
-type Status string
+type Status = store.Status
 
 const (
-	StatusPending    Status = "pending"
-	StatusInProgress Status = "in-progress"
-	StatusDone       Status = "done"
-	StatusDeleted    Status = "deleted"
+	StatusPending    = store.StatusPending
+	StatusInProgress = store.StatusInProgress
+	StatusDone       = store.StatusDone
+	StatusDeleted    = store.StatusDeleted
 )
 
 // ParseStatus normalizes a raw status string and reports whether it is valid.
 func ParseStatus(raw string) (Status, bool) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "pending":
-		return StatusPending, true
-	case "in-progress":
-		return StatusInProgress, true
-	case "done":
-		return StatusDone, true
-	case "deleted":
-		return StatusDeleted, true
-	default:
-		return "", false
-	}
+	return store.ParseStatus(raw)
 }
 
-type Priority string
+type Priority = store.Priority
 
 const (
-	PriorityLow    Priority = "low"
-	PriorityMedium Priority = "medium"
-	PriorityHigh   Priority = "high"
-	PriorityUrgent Priority = "urgent"
+	PriorityLow    = store.PriorityLow
+	PriorityMedium = store.PriorityMedium
+	PriorityHigh   = store.PriorityHigh
+	PriorityUrgent = store.PriorityUrgent
 )
 
 // ParsePriority normalizes a raw priority string and reports whether it is valid.
 func ParsePriority(raw string) (Priority, bool) {
-	switch p := Priority(strings.ToLower(strings.TrimSpace(raw))); p {
-	case PriorityLow, PriorityMedium, PriorityHigh, PriorityUrgent:
-		return p, true
-	default:
-		return "", false
-	}
+	return store.ParsePriority(raw)
 }
 
 // Project is a folder in the vault root; its name is the folder name.
-type Project struct {
-	Name        string
-	Description string
-	Path        string // project folder
-}
+type Project = store.Project
 
-type Task struct {
-	ID          int64
-	ProjectName string
-	Title       string
-	Description string
-	Status      Status
-	Priority    Priority
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-	DeletedAt   *time.Time
-	Path        string // task file
-
-	// extra keeps unknown frontmatter keys (e.g. tags added by hand) on rewrite.
-	extra map[string]any
-}
-
-// Mutable reports whether the task may still be changed.
-func (t *Task) Mutable() bool {
-	return t.Status != StatusDeleted && t.DeletedAt == nil
-}
+// Task is a single task stored in the vault.
+type Task = store.Task
 
 // Store reads and writes a vault rooted at Root.
 type Store struct {
 	Root string
 }
+
+var _ store.Store = (*Store)(nil)
 
 // Open returns a Store for root, creating the folder if needed.
 func Open(root string) (*Store, error) {
@@ -448,7 +413,7 @@ func loadTask(f taskFile) (*Task, error) {
 		UpdatedAt:   meta.Updated,
 		DeletedAt:   meta.Deleted,
 		Path:        f.path,
-		extra:       meta.Extra,
+		Extra:       meta.Extra,
 	}
 	if st, ok := ParseStatus(string(meta.Status)); ok {
 		t.Status = st
@@ -470,19 +435,7 @@ func splitTitle(body string) (string, string) {
 }
 
 func renderTask(t *Task) ([]byte, error) {
-	meta := taskMeta{
-		Status:   t.Status,
-		Priority: t.Priority,
-		Created:  t.CreatedAt,
-		Updated:  t.UpdatedAt,
-		Deleted:  t.DeletedAt,
-		Extra:    t.extra,
-	}
-	body := "# " + t.Title + "\n"
-	if t.Description != "" {
-		body += "\n" + t.Description + "\n"
-	}
-	return joinFrontmatter(meta, body)
+	return store.RenderTaskMarkdown(t)
 }
 
 // taskPath builds <vault>/[<project>/]<id>-<slug>.md.

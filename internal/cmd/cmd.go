@@ -4,12 +4,12 @@ import (
 	"io"
 	"os"
 
-	"task-cli/internal/vault"
+	"task-cli/internal/store"
 )
 
 // Context armazena dependências compartilhadas entre os comandos.
 type Context struct {
-	Store     *vault.Store
+	Store     store.Store
 	VaultPath string
 	Format    string
 	Out       io.Writer
