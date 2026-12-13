@@ -8,7 +8,6 @@
 //	  <Project name>/             project folder (folder name = project name)
 //	    .project.yaml             project settings (optional description)
 //	    0003-some-task.md         task file: <id>-<slug>.md
-//	  .trash/[<Project name>/]    soft-deleted tasks
 //
 // Task files carry YAML frontmatter (status, priority, dates) followed by a
 // "# Title" heading and a free-form Markdown description.
@@ -36,7 +35,6 @@ var (
 	ErrProjectNotFound    = store.ErrProjectNotFound
 	ErrInvalidProjectName = store.ErrInvalidProjectName
 	ErrTaskNotFound       = store.ErrTaskNotFound
-	ErrTaskImmutable      = store.ErrTaskImmutable
 	ErrInvalidStatus      = store.ErrInvalidStatus
 	ErrInvalidPriority    = store.ErrInvalidPriority
 )
@@ -44,18 +42,12 @@ var (
 // ProjectFile is the hidden settings file inside a project folder.
 const ProjectFile = ".project.yaml"
 
-// TrashDir holds soft-deleted tasks (<vault>/.trash/[<project>/]<id>-<slug>.md).
-// Hidden folders are never treated as projects, so trashed tasks drop out of
-// every query while their IDs stay reserved.
-const TrashDir = ".trash"
-
 type Status = store.Status
 
 const (
 	StatusPending    = store.StatusPending
 	StatusInProgress = store.StatusInProgress
 	StatusDone       = store.StatusDone
-	StatusDeleted    = store.StatusDeleted
 )
 
 // ParseStatus normalizes a raw status string and reports whether it is valid.
@@ -111,7 +103,7 @@ type projectMeta struct {
 }
 
 // isProjectDir reports whether a vault entry name is a project folder
-// (hidden folders such as .trash and .git are not).
+// (hidden folders such as .git are not).
 func isProjectDir(name string) bool {
 	return !strings.HasPrefix(name, ".")
 }
@@ -266,7 +258,6 @@ type taskMeta struct {
 	Priority Priority       `yaml:"priority"`
 	Created  time.Time      `yaml:"created"`
 	Updated  time.Time      `yaml:"updated"`
-	Deleted  *time.Time     `yaml:"deleted,omitempty"`
 	Extra    map[string]any `yaml:",inline"`
 }
 
@@ -279,18 +270,9 @@ type taskFile struct {
 	path    string
 }
 
-// scanTaskFiles lists active task files: vault root and each project folder.
+// scanTaskFiles lists task files in the vault root and each project folder.
 func (s *Store) scanTaskFiles() ([]taskFile, error) {
 	return scanTaskFilesIn(s.Root)
-}
-
-// scanTrashFiles lists soft-deleted task files (none if there is no trash yet).
-func (s *Store) scanTrashFiles() ([]taskFile, error) {
-	trash := filepath.Join(s.Root, TrashDir)
-	if _, err := os.Stat(trash); errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	return scanTaskFilesIn(trash)
 }
 
 // scanTaskFilesIn lists task files in base and in its project subfolders.
@@ -356,20 +338,14 @@ func (s *Store) findTaskFile(id int64) (*taskFile, error) {
 	return found, nil
 }
 
-// nextID returns max(next_id from the vault settings, highest ID on disk + 1),
-// counting trashed tasks too.
-// The stored counter keeps IDs from being reused after files are removed by
-// hand; the scan keeps it correct if the counter is stale or missing.
+// nextID returns max(next_id from the vault settings, highest ID on disk + 1).
+// The stored counter keeps IDs from being reused after files are deleted;
+// the scan keeps it correct if the counter is stale or missing.
 func (s *Store) nextID() (int64, error) {
 	files, err := s.scanTaskFiles()
 	if err != nil {
 		return 0, err
 	}
-	trashed, err := s.scanTrashFiles()
-	if err != nil {
-		return 0, err
-	}
-	files = append(files, trashed...)
 	var max int64
 	for _, f := range files {
 		if f.id > max {
@@ -411,7 +387,6 @@ func loadTask(f taskFile) (*Task, error) {
 		Priority:    PriorityMedium,
 		CreatedAt:   meta.Created,
 		UpdatedAt:   meta.Updated,
-		DeletedAt:   meta.Deleted,
 		Path:        f.path,
 		Extra:       meta.Extra,
 	}
@@ -513,19 +488,8 @@ func (s *Store) Add(title, description, projectName string, priority Priority) (
 	return t, nil
 }
 
-// GetTask returns a non-deleted task by ID.
+// GetTask returns a task by ID.
 func (s *Store) GetTask(id int64) (*Task, error) {
-	t, err := s.getTaskAny(id)
-	if err != nil {
-		return nil, err
-	}
-	if t.Status == StatusDeleted || t.DeletedAt != nil {
-		return nil, ErrTaskNotFound
-	}
-	return t, nil
-}
-
-func (s *Store) getTaskAny(id int64) (*Task, error) {
 	f, err := s.findTaskFile(id)
 	if err != nil {
 		return nil, err
@@ -533,20 +497,8 @@ func (s *Store) getTaskAny(id int64) (*Task, error) {
 	return loadTask(*f)
 }
 
-// GetMutableTask returns a task that may be modified, or ErrTaskImmutable.
-func (s *Store) GetMutableTask(id int64) (*Task, error) {
-	t, err := s.getTaskAny(id)
-	if err != nil {
-		return nil, err
-	}
-	if !t.Mutable() {
-		return nil, ErrTaskImmutable
-	}
-	return t, nil
-}
-
-// List returns non-deleted tasks filtered by status and project code (both optional),
-// ordered by project code then ID.
+// List returns tasks filtered by status and project name (both optional),
+// ordered by project name then ID.
 func (s *Store) List(statusFilter, projectFilter string) ([]Task, error) {
 	var status Status
 	if statusFilter != "" {
@@ -568,9 +520,6 @@ func (s *Store) List(statusFilter, projectFilter string) ([]Task, error) {
 		if err != nil {
 			return nil, err
 		}
-		if t.Status == StatusDeleted || t.DeletedAt != nil {
-			continue
-		}
 		if status != "" && t.Status != status {
 			continue
 		}
@@ -586,9 +535,9 @@ func (s *Store) List(statusFilter, projectFilter string) ([]Task, error) {
 	return tasks, nil
 }
 
-// UpdateTask applies fn to a mutable task and saves it.
+// UpdateTask applies fn to a task and saves it.
 func (s *Store) UpdateTask(id int64, fn func(t *Task) error) (*Task, error) {
-	t, err := s.GetMutableTask(id)
+	t, err := s.GetTask(id)
 	if err != nil {
 		return nil, err
 	}
@@ -612,10 +561,10 @@ func (s *Store) UpdateTask(id int64, fn func(t *Task) error) (*Task, error) {
 	return t, nil
 }
 
-// SetStatus changes the status of a mutable task.
+// SetStatus changes the status of a task.
 func (s *Store) SetStatus(id int64, status Status) (*Task, error) {
 	parsed, ok := ParseStatus(string(status))
-	if !ok || parsed == StatusDeleted {
+	if !ok {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidStatus, status)
 	}
 	return s.UpdateTask(id, func(t *Task) error {
@@ -624,19 +573,19 @@ func (s *Store) SetStatus(id int64, status Status) (*Task, error) {
 	})
 }
 
-// Delete soft-deletes a task: it is marked with status deleted and moved to
-// <vault>/.trash/[<CODE>/], keeping its file name.
+// Delete permanently removes a task file from the vault.
 func (s *Store) Delete(id int64) error {
-	t, err := s.GetTask(id)
+	f, err := s.findTaskFile(id)
 	if err != nil {
 		return err
 	}
-	ts := now()
-	t.Status = StatusDeleted
-	t.DeletedAt = &ts
-	t.UpdatedAt = ts
-	target := filepath.Join(s.Root, TrashDir, t.ProjectName, filepath.Base(s.taskPath(t.ID, t.ProjectName, t.Title)))
-	return s.saveTaskTo(t, target)
+	if err := os.Remove(f.path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return ErrTaskNotFound
+		}
+		return fmt.Errorf("deleting task %d: %w", id, err)
+	}
+	return nil
 }
 
 // -----------------------------------------------------------------------------

@@ -268,7 +268,8 @@ func (f *fakePB) handleTaskByID(w http.ResponseWriter, r *http.Request, id strin
 		writePBError(w, http.StatusNotFound, "not found", nil)
 		return
 	}
-	if r.Method == http.MethodPatch {
+	switch r.Method {
+	case http.MethodPatch:
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		if v, ok := body["title"].(string); ok {
@@ -286,12 +287,12 @@ func (f *fakePB) handleTaskByID(w http.ResponseWriter, r *http.Request, id strin
 		if v, ok := body["project"].(string); ok {
 			rec.Project = v
 		}
-		if v, ok := body["deleted"].(string); ok {
-			rec.Deleted = v
-		}
 		rec.Updated = time.Now().UTC().Format("2006-01-02 15:04:05.000Z")
 		f.tasks[id] = rec
 		writeJSON(w, http.StatusOK, f.expandTask(rec, r.URL.Query().Get("expand")))
+	case http.MethodDelete:
+		delete(f.tasks, id)
+		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
@@ -303,9 +304,6 @@ func matchesTaskFilter(t taskRecord, filter string) bool {
 	if strings.HasPrefix(filter, "seq = ") {
 		want, _ := strconv.ParseInt(strings.TrimPrefix(filter, "seq = "), 10, 64)
 		return t.Seq == want
-	}
-	if filter == `status != "deleted"` {
-		return t.Status != "deleted"
 	}
 	if strings.HasPrefix(filter, `status = "`) && strings.HasSuffix(filter, `"`) {
 		want := strings.TrimSuffix(strings.TrimPrefix(filter, `status = "`), `"`)
@@ -481,23 +479,26 @@ func TestTasksCRUDAndSeq(t *testing.T) {
 		t.Fatalf("UpdateTask: %+v, %v", upd, err)
 	}
 
-	// Soft delete & immutability.
+	// Hard delete permanently removes the record.
 	if err := s.Delete(2); err != nil {
 		t.Fatalf("Delete: %v", err)
+	}
+	if len(pb.tasks) != 1 {
+		t.Fatalf("expected 1 task remaining in PocketBase, got %d", len(pb.tasks))
 	}
 	if _, err := s.GetTask(2); !errors.Is(err, store.ErrTaskNotFound) {
 		t.Fatalf("GetTask deleted: expected ErrTaskNotFound, got %v", err)
 	}
-	if _, err := s.GetMutableTask(2); !errors.Is(err, store.ErrTaskImmutable) {
-		t.Fatalf("GetMutableTask deleted: expected ErrTaskImmutable, got %v", err)
+	if _, err := s.SetStatus(2, store.StatusDone); !errors.Is(err, store.ErrTaskNotFound) {
+		t.Fatalf("SetStatus deleted: expected ErrTaskNotFound, got %v", err)
 	}
-	if _, err := s.SetStatus(2, store.StatusDone); !errors.Is(err, store.ErrTaskImmutable) {
-		t.Fatalf("SetStatus deleted: expected ErrTaskImmutable, got %v", err)
+	if err := s.Delete(2); !errors.Is(err, store.ErrTaskNotFound) {
+		t.Fatalf("Delete twice: expected ErrTaskNotFound, got %v", err)
 	}
 
-	// Next task gets seq=3 (never reuses deleted seq=2).
+	// Next task gets max(seq)+1 (2, since task 1 is the highest remaining).
 	t3, err := s.Add("Third task", "", "", store.PriorityLow)
-	if err != nil || t3.ID != 3 {
+	if err != nil || t3.ID != 2 {
 		t.Fatalf("Add t3: %+v, %v", t3, err)
 	}
 }

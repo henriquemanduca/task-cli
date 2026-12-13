@@ -22,7 +22,7 @@ binary, or `./dist/task-cli` from a source checkout (`make build`).
 - Task file name: `<id>-<slug>.md` (e.g. `Task CLI/0003-ajustar-filtro.md`). IDs are
   global across the vault and never reused (counter `next_id` in `<vault>/.task-cli.yaml`).
 - Task file content: YAML frontmatter (`status`, `priority`, `created`,
-  `updated`, optional `deleted`), then `# Title`, then the
+  `updated`), then `# Title`, then the
   description in Markdown.
 - `<project>/.project.yaml` holds only an optional `description` (created by `project add`).
 - Config: `~/.config/task-cli/config.yaml` supports `backend: vault` (default, with `vault: <path>`)
@@ -33,7 +33,7 @@ binary, or `./dist/task-cli` from a source checkout (`make build`).
 - For tests/demos, use a throwaway vault: `TASK_CLI_VAULT=/tmp/v task-cli ...`
   or `task-cli --vault /tmp/v ...`.
 - Reading a task file directly is fine; to change tasks prefer the CLI (it keeps
-  file names, `updated` and immutability rules consistent).
+  file names and `updated` consistent).
 
 ## Projects
 
@@ -48,17 +48,15 @@ task-cli project update Backlog --desc "New description"        # --desc "" clea
 
 ## Tasks
 
-Statuses: `pending`, `in-progress`, `done`. There is no aborted/cancelled status — to cancel or stop a task, delete it. Deleted tasks are moved to `<vault>/.trash/` with status `deleted` and no longer show up in any command.
+Statuses: `pending`, `in-progress`, `done`. There is no aborted/cancelled status — to cancel or stop a task, delete it (`task delete` permanently removes it).
 Priorities: `low`, `medium`, `high`, `urgent`.
-
-> **Immutability**: `deleted` tasks cannot be updated, edited, reprioritized or change status.
 
 ```bash
 task-cli task add "Standalone Task" "Description"         # aliases: create, new
 task-cli task add -p Backlog --priority high "Project Task"
 
 task-cli task list              # pending tasks (default), CSV with header; alias: ls
-task-cli task list -a           # all statuses (except deleted)
+task-cli task list -a           # all statuses
 task-cli task list --done       # only done
 task-cli task list in-progress  # positional status filter (or -s/--status)
 task-cli task list -p Backlog   # filter by project name
@@ -76,8 +74,22 @@ task-cli task status 1 in-progress
 task-cli task start 1           # set-in-progress
 task-cli task done 1            # set-done
 task-cli task pending 1         # set-pending
-task-cli task delete 1          # move to <vault>/.trash (aliases: del, rm, remove)
+task-cli task delete 1          # permanently delete task (aliases: del, rm, remove)
 ```
+
+## Task descriptions (project memory)
+
+Every task description must be **complete and self-contained**, serving as long-term **project memory** of why the task existed, what was decided, and what was actually built or changed. Avoid vague one-liners whenever concrete context is available.
+
+- **Use structured Markdown** (short sections, bullet lists, file/symbol references). Multiline descriptions can be passed directly in a quoted bash string to `task add` or `task update`.
+- **When creating a pending / in-progress task**, include:
+  - **Context & goal**: what problem it solves and why it matters.
+  - **Scope & requirements**: concrete details, constraints, relevant files/components, and acceptance criteria.
+- **When recording or completing (`done`) a task**, update the description so it documents:
+  - **What was done**: concrete summary of the implementation and behavior changes.
+  - **Affected areas**: key files, packages, schemas, or commands created/modified/removed.
+  - **Decisions & trade-offs**: important technical choices, breaking changes, or manual migration steps (e.g. PocketBase schema adjustments).
+  - **Verification**: tests, builds, or checks run to validate the change.
 
 ## CSV output & scripting
 

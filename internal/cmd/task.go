@@ -22,14 +22,11 @@ func parseTaskID(raw string) (int64, error) {
 	return id, nil
 }
 
-// taskError turns vault sentinel errors into user-facing messages.
-// action describes the attempted change (e.g. "update"), used for immutable tasks.
-func taskError(id int64, action string, err error) error {
+// taskError turns store sentinel errors into user-facing messages.
+func taskError(id int64, err error) error {
 	switch {
 	case errors.Is(err, vault.ErrTaskNotFound):
 		return fmt.Errorf("task with ID %d not found", id)
-	case errors.Is(err, vault.ErrTaskImmutable):
-		return fmt.Errorf("cannot %s task with ID %d: task is deleted", action, id)
 	case errors.Is(err, vault.ErrProjectNotFound):
 		return fmt.Errorf("project not found: %w", err)
 	default:
@@ -264,7 +261,7 @@ func (a *TaskListAction) Parse(ctx *Context, args []string) (TaskListArgs, error
 		statusFilter = string(vault.StatusDone)
 	} else if posStatus != "" {
 		status, ok := vault.ParseStatus(posStatus)
-		if !ok || status == vault.StatusDeleted {
+		if !ok {
 			return TaskListArgs{}, fmt.Errorf("invalid status '%s'. Valid options: all, pending, in-progress, done", posStatus)
 		}
 		statusFilter = string(status)
@@ -403,7 +400,7 @@ func (a *TaskViewAction) Parse(ctx *Context, args []string) (TaskViewArgs, error
 func (a *TaskViewAction) Execute(ctx *Context, args TaskViewArgs) (*TaskViewResult, error) {
 	t, err := ctx.Store.GetTask(args.ID)
 	if err != nil {
-		return nil, taskError(args.ID, "view", err)
+		return nil, taskError(args.ID, err)
 	}
 	return &TaskViewResult{Task: t, ShowTime: args.ShowTime}, nil
 }
@@ -571,7 +568,7 @@ func (a *TaskUpdateAction) Execute(ctx *Context, args TaskUpdateArgs) (*TaskUpda
 		if errors.Is(err, vault.ErrProjectNotFound) {
 			return nil, fmt.Errorf("project '%s' not found", args.ProjectName)
 		}
-		return nil, taskError(args.ID, "update", err)
+		return nil, taskError(args.ID, err)
 	}
 	return &TaskUpdateResult{ID: args.ID}, nil
 }
@@ -626,9 +623,9 @@ func (a *TaskEditAction) Parse(ctx *Context, args []string) (TaskEditArgs, error
 // the Markdown file directly; for remote backends it uses a temporary Markdown
 // file and persists changes via UpdateTask.
 func (a *TaskEditAction) Execute(ctx *Context, args TaskEditArgs) (*TaskEditResult, error) {
-	t, err := ctx.Store.GetMutableTask(args.ID)
+	t, err := ctx.Store.GetTask(args.ID)
 	if err != nil {
-		return nil, taskError(args.ID, "edit", err)
+		return nil, taskError(args.ID, err)
 	}
 
 	if t.Path != "" {
@@ -692,9 +689,6 @@ func (a *TaskEditAction) Execute(ctx *Context, args TaskEditArgs) (*TaskEditResu
 	if err != nil {
 		return nil, fmt.Errorf("parsing edited task: %w", err)
 	}
-	if parsed.Status == store.StatusDeleted {
-		return nil, fmt.Errorf("invalid status %q in edited task (use 'task delete' to delete)", parsed.Status)
-	}
 
 	_, err = ctx.Store.UpdateTask(args.ID, func(tk *store.Task) error {
 		tk.Title = parsed.Title
@@ -704,7 +698,7 @@ func (a *TaskEditAction) Execute(ctx *Context, args TaskEditArgs) (*TaskEditResu
 		return nil
 	})
 	if err != nil {
-		return nil, taskError(args.ID, "edit", err)
+		return nil, taskError(args.ID, err)
 	}
 	return &TaskEditResult{ID: args.ID, Changed: true}, nil
 }
@@ -741,7 +735,7 @@ type TaskDeleteResult struct {
 	ID int64
 }
 
-// TaskDeleteAction encapsulates schema parsing, execution, and output formatting for task soft deletion.
+// TaskDeleteAction encapsulates schema parsing, execution, and output formatting for task deletion.
 type TaskDeleteAction struct{}
 
 // Parse parses and validates the task ID argument for deletion.
@@ -758,13 +752,10 @@ func (a *TaskDeleteAction) Parse(ctx *Context, args []string) (TaskDeleteArgs, e
 	return TaskDeleteArgs{ID: id}, nil
 }
 
-// Execute marks the task as deleted and moves it to <vault>/.trash.
+// Execute permanently deletes the task.
 func (a *TaskDeleteAction) Execute(ctx *Context, args TaskDeleteArgs) (*TaskDeleteResult, error) {
 	if err := ctx.Store.Delete(args.ID); err != nil {
-		if errors.Is(err, vault.ErrTaskNotFound) {
-			return nil, fmt.Errorf("task with ID %d not found or already deleted", args.ID)
-		}
-		return nil, err
+		return nil, taskError(args.ID, err)
 	}
 
 	return &TaskDeleteResult{ID: args.ID}, nil
@@ -772,14 +763,14 @@ func (a *TaskDeleteAction) Execute(ctx *Context, args TaskDeleteArgs) (*TaskDele
 
 // Format renders the deletion confirmation message.
 func (a *TaskDeleteAction) Format(ctx *Context, w io.Writer, res *TaskDeleteResult) error {
-	_, err := fmt.Fprintf(w, "Task %d moved to trash\n", res.ID)
+	_, err := fmt.Fprintf(w, "Task %d deleted successfully\n", res.ID)
 	return err
 }
 
 // TaskDeleteHandler is the standardized handler instance for TaskDeleteAction.
 var TaskDeleteHandler = NewActionHandler(&TaskDeleteAction{})
 
-// TaskDelete move a tarefa para a lixeira do vault (.trash).
+// TaskDelete remove permanentemente a tarefa.
 func TaskDelete(ctx *Context, args []string) error {
 	return TaskDeleteHandler.Run(ctx, args)
 }
@@ -848,7 +839,7 @@ func (a *TaskStatusAction) Parse(ctx *Context, args []string) (TaskStatusArgs, e
 		statusLower = string(vault.StatusDone)
 	}
 	targetStatus, ok := vault.ParseStatus(statusLower)
-	if !ok || targetStatus == vault.StatusDeleted {
+	if !ok {
 		return TaskStatusArgs{}, fmt.Errorf("invalid status '%s'. Valid options: pending, in-progress, done", rawStatus)
 	}
 
@@ -864,13 +855,13 @@ func (a *TaskStatusAction) Execute(ctx *Context, args TaskStatusArgs) (*TaskStat
 	if args.IsQuery {
 		t, err := ctx.Store.GetTask(args.ID)
 		if err != nil {
-			return nil, taskError(args.ID, "view", err)
+			return nil, taskError(args.ID, err)
 		}
 		return &TaskStatusResult{ID: t.ID, Status: t.Status, IsQuery: true}, nil
 	}
 
 	if _, err := ctx.Store.SetStatus(args.ID, args.Status); err != nil {
-		return nil, taskError(args.ID, "change status of", err)
+		return nil, taskError(args.ID, err)
 	}
 	return &TaskStatusResult{ID: args.ID, Status: args.Status}, nil
 }
@@ -941,7 +932,7 @@ func (a *TaskSetPriorityAction) Execute(ctx *Context, args TaskSetPriorityArgs) 
 		return nil
 	})
 	if err != nil {
-		return nil, taskError(args.ID, "update priority of", err)
+		return nil, taskError(args.ID, err)
 	}
 
 	return &TaskSetPriorityResult{
@@ -1008,7 +999,7 @@ func (a *TaskSetStatusAction) Parse(ctx *Context, args []string) (TaskSetStatusA
 // Execute applies the status update.
 func (a *TaskSetStatusAction) Execute(ctx *Context, args TaskSetStatusArgs) (*TaskSetStatusResult, error) {
 	if _, err := ctx.Store.SetStatus(args.ID, args.Status); err != nil {
-		return nil, taskError(args.ID, "change status of", err)
+		return nil, taskError(args.ID, err)
 	}
 
 	return &TaskSetStatusResult{

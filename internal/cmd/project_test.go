@@ -70,7 +70,7 @@ func TestProjectList(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Hidden folders are ignored.
-	for _, hidden := range []string{".git", ".trash"} {
+	for _, hidden := range []string{".git", ".obsidian"} {
 		if err := os.Mkdir(filepath.Join(ctx.VaultPath, hidden), 0o755); err != nil {
 			t.Fatal(err)
 		}

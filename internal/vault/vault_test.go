@@ -130,7 +130,7 @@ func TestStatusAndDelete(t *testing.T) {
 	if _, err := s.SetStatus(task.ID, StatusDone); err != nil {
 		t.Fatal(err)
 	}
-	for _, st := range []Status{StatusDeleted, "aborted", "abort"} {
+	for _, st := range []Status{"deleted", "aborted", "abort"} {
 		if _, err := s.SetStatus(task.ID, st); !errors.Is(err, ErrInvalidStatus) {
 			t.Errorf("expected invalid status for %q, got %v", st, err)
 		}
@@ -143,34 +143,25 @@ func TestStatusAndDelete(t *testing.T) {
 	if err := s.Delete(other.ID); err != nil {
 		t.Fatal(err)
 	}
-	trashed := filepath.Join(s.Root, TrashDir, "P", "0002-other.md")
-	data, err := os.ReadFile(trashed)
-	if err != nil {
-		t.Fatalf("expected task moved to trash: %v", err)
-	}
-	if !strings.Contains(string(data), "status: deleted") || !strings.Contains(string(data), "deleted: ") {
-		t.Errorf("expected deleted marker in trashed file:\n%s", data)
-	}
 	if _, err := os.Stat(other.Path); !os.IsNotExist(err) {
-		t.Errorf("expected original file to be gone")
+		t.Errorf("expected task file to be permanently removed")
+	}
+	if _, err := os.Stat(filepath.Join(s.Root, ".trash")); !os.IsNotExist(err) {
+		t.Errorf("expected no .trash directory to be created")
 	}
 	if err := s.Delete(other.ID); !errors.Is(err, ErrTaskNotFound) {
 		t.Errorf("expected not found deleting twice, got %v", err)
 	}
-	// Trash is not a project, and trashed IDs are not reused even without settings.
-	if projects, _ := s.ListProjects(); len(projects) != 1 {
-		t.Errorf("expected only project P, got %+v", projects)
-	}
-	_ = os.Remove(filepath.Join(s.Root, SettingsFile))
+	// Stored next_id prevents reusing the deleted ID.
 	if next, _ := s.Add("Next", "", "", ""); next.ID != 3 {
-		t.Errorf("expected ID 3 (trashed ID 2 reserved), got %d", next.ID)
+		t.Errorf("expected ID 3 (deleted ID 2 reserved by next_id), got %d", next.ID)
 	}
 	if _, err := s.GetTask(other.ID); !errors.Is(err, ErrTaskNotFound) {
-		t.Errorf("expected deleted task to be hidden, got %v", err)
+		t.Errorf("expected deleted task not found, got %v", err)
 	}
 	tasks, _ := s.List("", "")
 	if len(tasks) != 2 || tasks[0].ID != task.ID || tasks[1].ID != 3 {
-		t.Errorf("expected task 1 and task 3 listed (not the trashed one), got %+v", tasks)
+		t.Errorf("expected task 1 and task 3 listed, got %+v", tasks)
 	}
 }
 

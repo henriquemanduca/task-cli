@@ -35,9 +35,6 @@ type Store struct {
 
 var _ store.Store = (*Store)(nil)
 
-// now is overridable in tests.
-var now = func() time.Time { return time.Now().UTC().Truncate(time.Second) }
-
 // Open returns a PocketBase Store configured with baseURL and auth token.
 func Open(baseURL, token string) (*Store, error) {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
@@ -104,7 +101,6 @@ type taskRecord struct {
 	Status      string `json:"status"`
 	Priority    string `json:"priority"`
 	Project     string `json:"project"`
-	Deleted     string `json:"deleted"`
 	Created     string `json:"created"`
 	Updated     string `json:"updated"`
 	Expand      struct {
@@ -268,7 +264,6 @@ func (s *Store) ensureTasksCollection(projectsCollectionID string) error {
 					string(store.StatusPending),
 					string(store.StatusInProgress),
 					string(store.StatusDone),
-					string(store.StatusDeleted),
 				},
 			},
 			{
@@ -290,7 +285,6 @@ func (s *Store) ensureTasksCollection(projectsCollectionID string) error {
 				"maxSelect":     1,
 				"cascadeDelete": false,
 			},
-			{"name": "deleted", "type": "date"},
 			{"name": "created", "type": "autodate", "onCreate": true, "onUpdate": false},
 			{"name": "updated", "type": "autodate", "onCreate": true, "onUpdate": true},
 		},
@@ -509,12 +503,6 @@ func taskFromRecord(r taskRecord) *store.Task {
 	if r.Expand.Project != nil {
 		t.ProjectName = strings.TrimSpace(r.Expand.Project.Name)
 	}
-	if strings.TrimSpace(r.Deleted) != "" {
-		ts := parsePBTime(r.Deleted)
-		if !ts.IsZero() {
-			t.DeletedAt = &ts
-		}
-	}
 	return t
 }
 
@@ -572,33 +560,16 @@ func (s *Store) Add(title, description, projectName string, priority store.Prior
 	return nil, fmt.Errorf("failed to allocate unique task seq after %d attempts: %w", maxSeqRetries, lastErr)
 }
 
-// GetTask returns a non-deleted task by seq ID.
+// GetTask returns a task by seq ID.
 func (s *Store) GetTask(id int64) (*store.Task, error) {
 	rec, err := s.findTaskRecord(id)
 	if err != nil {
 		return nil, err
 	}
-	t := taskFromRecord(*rec)
-	if !t.Mutable() {
-		return nil, store.ErrTaskNotFound
-	}
-	return t, nil
+	return taskFromRecord(*rec), nil
 }
 
-// GetMutableTask returns a mutable task by seq ID, or ErrTaskImmutable.
-func (s *Store) GetMutableTask(id int64) (*store.Task, error) {
-	rec, err := s.findTaskRecord(id)
-	if err != nil {
-		return nil, err
-	}
-	t := taskFromRecord(*rec)
-	if !t.Mutable() {
-		return nil, store.ErrTaskImmutable
-	}
-	return t, nil
-}
-
-// List returns non-deleted tasks filtered by status and project name (both optional),
+// List returns tasks filtered by status and project name (both optional),
 // ordered by project name (case-insensitive) then ID.
 func (s *Store) List(statusFilter, projectFilter string) ([]store.Task, error) {
 	var status store.Status
@@ -607,24 +578,18 @@ func (s *Store) List(statusFilter, projectFilter string) ([]store.Task, error) {
 		if status, ok = store.ParseStatus(statusFilter); !ok {
 			return nil, fmt.Errorf("%w: %q", store.ErrInvalidStatus, statusFilter)
 		}
-		if status == store.StatusDeleted {
-			return nil, nil
-		}
-	}
-
-	filter := `status != "deleted"`
-	if status != "" {
-		filter = fmt.Sprintf(`status = "%s"`, string(status))
 	}
 
 	var tasks []store.Task
 	projectFilter = strings.TrimSpace(projectFilter)
 	for page := 1; ; page++ {
 		q := url.Values{
-			"filter":  {filter},
 			"expand":  {"project"},
 			"page":    {fmt.Sprintf("%d", page)},
 			"perPage": {fmt.Sprintf("%d", defaultPerPage)},
+		}
+		if status != "" {
+			q.Set("filter", fmt.Sprintf(`status = "%s"`, string(status)))
 		}
 		var resp listResponse[taskRecord]
 		if err := s.doRecord(http.MethodGet, "/api/collections/"+tasksCollection+"/records", q, nil, &resp); err != nil {
@@ -632,9 +597,6 @@ func (s *Store) List(statusFilter, projectFilter string) ([]store.Task, error) {
 		}
 		for _, r := range resp.Items {
 			t := taskFromRecord(r)
-			if !t.Mutable() {
-				continue
-			}
 			if projectFilter != "" && !strings.EqualFold(t.ProjectName, projectFilter) {
 				continue
 			}
@@ -655,23 +617,20 @@ func (s *Store) List(statusFilter, projectFilter string) ([]store.Task, error) {
 	return tasks, nil
 }
 
-// UpdateTask applies fn to a mutable task and persists the changes.
+// UpdateTask applies fn to a task and persists the changes.
 func (s *Store) UpdateTask(id int64, fn func(t *store.Task) error) (*store.Task, error) {
 	rec, err := s.findTaskRecord(id)
 	if err != nil {
 		return nil, err
 	}
 	t := taskFromRecord(*rec)
-	if !t.Mutable() {
-		return nil, store.ErrTaskImmutable
-	}
 	if err := fn(t); err != nil {
 		return nil, err
 	}
 	if _, ok := store.ParsePriority(string(t.Priority)); !ok {
 		return nil, fmt.Errorf("%w: %q", store.ErrInvalidPriority, t.Priority)
 	}
-	if st, ok := store.ParseStatus(string(t.Status)); !ok || st == store.StatusDeleted {
+	if _, ok := store.ParseStatus(string(t.Status)); !ok {
 		return nil, fmt.Errorf("%w: %q", store.ErrInvalidStatus, t.Status)
 	}
 
@@ -705,10 +664,10 @@ func (s *Store) UpdateTask(id int64, fn func(t *store.Task) error) (*store.Task,
 	return res, nil
 }
 
-// SetStatus changes the status of a mutable task.
+// SetStatus changes the status of a task.
 func (s *Store) SetStatus(id int64, status store.Status) (*store.Task, error) {
 	parsed, ok := store.ParseStatus(string(status))
-	if !ok || parsed == store.StatusDeleted {
+	if !ok {
 		return nil, fmt.Errorf("%w: %q", store.ErrInvalidStatus, status)
 	}
 	return s.UpdateTask(id, func(t *store.Task) error {
@@ -717,20 +676,13 @@ func (s *Store) SetStatus(id int64, status store.Status) (*store.Task, error) {
 	})
 }
 
-// Delete soft-deletes a task by setting status="deleted" and the deleted timestamp.
+// Delete permanently deletes a task record by seq ID.
 func (s *Store) Delete(id int64) error {
 	rec, err := s.findTaskRecord(id)
 	if err != nil {
 		return err
 	}
-	if !taskFromRecord(*rec).Mutable() {
-		return store.ErrTaskNotFound
-	}
-	payload := map[string]any{
-		"status":  string(store.StatusDeleted),
-		"deleted": now().UTC().Format(time.RFC3339),
-	}
-	return s.doRecord(http.MethodPatch, "/api/collections/"+tasksCollection+"/records/"+rec.ID, nil, payload, nil)
+	return s.doRecord(http.MethodDelete, "/api/collections/"+tasksCollection+"/records/"+rec.ID, nil, nil, nil)
 }
 
 func parsePBTime(raw string) time.Time {

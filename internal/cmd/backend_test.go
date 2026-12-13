@@ -79,7 +79,7 @@ type memoryStore struct {
 	task *store.Task
 }
 
-func (m *memoryStore) GetMutableTask(id int64) (*store.Task, error) {
+func (m *memoryStore) GetTask(id int64) (*store.Task, error) {
 	if m.task == nil || m.task.ID != id {
 		return nil, store.ErrTaskNotFound
 	}

@@ -15,19 +15,16 @@ Obsidian/any editor.
     .project.yaml                  # project settings: optional description
     0003-ajustar-filtro.md         # task: <id>-<slug>.md
     0007-novo-design.md
-  .trash/                          # deleted tasks (keeps the project subfolder)
-    Task CLI/0005-descartada.md
 ```
 
 Task file:
 
 ```markdown
 ---
-status: pending          # pending | in-progress | done | deleted
+status: pending          # pending | in-progress | done
 priority: high           # low | medium | high | urgent
 created: 2026-11-25T10:00:00-03:00
 updated: 2026-11-25T10:00:00-03:00
-deleted: ...             # only for soft-deleted tasks
 ---
 # Ajustar filtro
 
@@ -79,8 +76,7 @@ When `backend: pocketbase` is configured (PocketBase v0.23+):
   hits missing collections, `task-cli` automatically creates the `projects` and `tasks`
   collections (with a unique integer `seq` field on `tasks` so numeric task IDs work
   identically to the local vault).
-- Soft-deleted tasks stay in the `tasks` collection with `status = "deleted"` and a
-  `deleted` timestamp, excluded from all queries and immutable.
+- `task delete <id>` permanently removes the task record from the `tasks` collection.
 - `task edit <id>` renders the task to a temporary Markdown file, opens it in `$EDITOR`,
   and saves changes back to PocketBase.
 
@@ -112,7 +108,7 @@ task-cli task edit 3                                          # open the .md in 
 task-cli task status 3 [in-progress]                          # show or set status
 task-cli task start 3 | done 3 | pending 3                    # status shortcuts
 task-cli task prio 3 urgent
-task-cli task delete 3                                        # move to .trash (status: deleted)
+task-cli task delete 3                                        # permanently delete the task
 ```
 
 Global flags: `-F/--format csv|table` (anywhere in the command line), `-h/--help`,
@@ -121,10 +117,8 @@ Global flags: `-F/--format csv|table` (anywhere in the command line), `-h/--help
 ## Rules
 
 - There is no aborted/cancelled status: a task that is stopped or cancelled is deleted.
-- `deleted` tasks are immutable: updates, edits and status changes fail.
-- `delete` moves the task to `<vault>/.trash/[<project>/]` (same file name, marked
-  `status: deleted` + `deleted:` date). Trashed tasks are invisible to every command;
-  their IDs are never reused. To restore one, move the file back and set its status.
+- `delete` permanently removes the task (deletes the `.md` file in the vault, or the
+  record in PocketBase).
 - `list` output is CSV with a header by default (`-n` hides it; `title` in `task list`
   and non-empty `description` in `project list -d` are always quoted). Nothing is
   printed when there are no rows.

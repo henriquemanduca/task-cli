@@ -15,7 +15,6 @@ type taskFrontmatter struct {
 	Priority Priority       `yaml:"priority"`
 	Created  time.Time      `yaml:"created"`
 	Updated  time.Time      `yaml:"updated"`
-	Deleted  *time.Time     `yaml:"deleted,omitempty"`
 	Extra    map[string]any `yaml:",inline"`
 }
 
@@ -28,7 +27,6 @@ func RenderTaskMarkdown(t *Task) ([]byte, error) {
 		Priority: t.Priority,
 		Created:  t.CreatedAt,
 		Updated:  t.UpdatedAt,
-		Deleted:  t.DeletedAt,
 		Extra:    t.Extra,
 	}
 	body := "# " + t.Title + "\n"
@@ -55,7 +53,6 @@ func ParseTaskMarkdown(data []byte) (*Task, error) {
 		Priority:    PriorityMedium,
 		CreatedAt:   meta.Created,
 		UpdatedAt:   meta.Updated,
-		DeletedAt:   meta.Deleted,
 		Extra:       meta.Extra,
 	}
 	if strings.TrimSpace(string(meta.Status)) != "" {

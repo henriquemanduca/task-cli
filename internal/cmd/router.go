@@ -336,7 +336,7 @@ func NewRootCommand() *Command {
 		&Command{
 			Name:        "delete",
 			Aliases:     []string{"del", "rm", "remove"},
-			Description: "Move a task to the vault trash (.trash)",
+			Description: "Permanently delete a task",
 			Usage:       "task-cli task delete <id>",
 			Run:         TaskDelete,
 		},

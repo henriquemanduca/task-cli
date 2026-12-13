@@ -14,7 +14,6 @@ var (
 	ErrProjectNotFound    = errors.New("project not found")
 	ErrInvalidProjectName = errors.New("invalid project name")
 	ErrTaskNotFound       = errors.New("task not found")
-	ErrTaskImmutable      = errors.New("cannot modify deleted task")
 	ErrInvalidStatus      = errors.New("invalid status")
 	ErrInvalidPriority    = errors.New("invalid priority")
 )
@@ -25,7 +24,6 @@ const (
 	StatusPending    Status = "pending"
 	StatusInProgress Status = "in-progress"
 	StatusDone       Status = "done"
-	StatusDeleted    Status = "deleted"
 )
 
 // ParseStatus normalizes a raw status string and reports whether it is valid.
@@ -37,8 +35,6 @@ func ParseStatus(raw string) (Status, bool) {
 		return StatusInProgress, true
 	case "done":
 		return StatusDone, true
-	case "deleted":
-		return StatusDeleted, true
 	default:
 		return "", false
 	}
@@ -91,16 +87,10 @@ type Task struct {
 	Priority    Priority
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
-	DeletedAt   *time.Time
 	Path        string // local task file path (vault backend only; empty for remote backends)
 
 	// Extra keeps unknown frontmatter keys (e.g. tags added by hand) on rewrite.
 	Extra map[string]any
-}
-
-// Mutable reports whether the task may still be changed.
-func (t *Task) Mutable() bool {
-	return t.Status != StatusDeleted && t.DeletedAt == nil
 }
 
 // Store is the persistence contract implemented by storage backends.
@@ -115,7 +105,6 @@ type Store interface {
 	// Tasks
 	Add(title, description, projectName string, priority Priority) (*Task, error)
 	GetTask(id int64) (*Task, error)
-	GetMutableTask(id int64) (*Task, error)
 	List(statusFilter, projectFilter string) ([]Task, error)
 	UpdateTask(id int64, fn func(t *Task) error) (*Task, error)
 	SetStatus(id int64, status Status) (*Task, error)

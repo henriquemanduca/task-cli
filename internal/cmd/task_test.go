@@ -177,34 +177,34 @@ func TestTaskStatus(t *testing.T) {
 	}
 }
 
-func TestImmutableTasks(t *testing.T) {
+func TestTaskDelete(t *testing.T) {
 	ctx := setupTestContext(t)
 	_ = TaskAdd(ctx, []string{"Keep"})      // 1
 	_ = TaskAdd(ctx, []string{"To delete"}) // 2
-	_ = TaskDelete(ctx, []string{"2"})
+
+	out, err := captureStdout(func() error { return TaskDelete(ctx, []string{"2"}) })
+	if err != nil {
+		t.Fatalf("unexpected error deleting task: %v", err)
+	}
+	if out != "Task 2 deleted successfully\n" {
+		t.Errorf("unexpected delete output: %q", out)
+	}
 
 	for _, run := range []func() error{
 		func() error { return TaskUpdate(ctx, []string{"2", "x"}) },
 		func() error { return TaskSetPriority(ctx, []string{"2", "low"}) },
 		func() error { return TaskSetPending(ctx, []string{"2"}) },
+		func() error { return TaskSetDone(ctx, []string{"2"}) },
 		func() error { return TaskEdit(ctx, []string{"2"}) },
+		func() error { return TaskView(ctx, []string{"2"}) },
+		func() error { return TaskDelete(ctx, []string{"2"}) },
 	} {
-		if err := run(); err == nil {
-			t.Error("expected error changing deleted task")
+		if err := run(); err == nil || !strings.Contains(err.Error(), "not found") {
+			t.Errorf("expected not found error for deleted task, got %v", err)
 		}
 	}
 
-	if err := TaskSetDone(ctx, []string{"2"}); err == nil {
-		t.Error("expected error changing deleted task")
-	}
-	if err := TaskView(ctx, []string{"2"}); err == nil || !strings.Contains(err.Error(), "not found") {
-		t.Errorf("expected deleted task to be hidden from view, got %v", err)
-	}
-	if err := TaskDelete(ctx, []string{"2"}); err == nil || !strings.Contains(err.Error(), "already deleted") {
-		t.Errorf("expected already deleted error, got %v", err)
-	}
-
-	// Deleted task keeps its file and ID, so the next task does not reuse it.
+	// Stored next_id keeps ID 2 from being reused in the vault.
 	_ = TaskAdd(ctx, []string{"Next"})
 	if _, err := ctx.Store.GetTask(3); err != nil {
 		t.Errorf("expected new task to get ID 3: %v", err)
