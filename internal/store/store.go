@@ -16,6 +16,8 @@ var (
 	ErrTaskNotFound       = errors.New("task not found")
 	ErrInvalidStatus      = errors.New("invalid status")
 	ErrInvalidPriority    = errors.New("invalid priority")
+	ErrInvalidType        = errors.New("invalid task type")
+	ErrInvalidRecall      = errors.New("invalid recall count")
 )
 
 type Status string
@@ -59,6 +61,23 @@ func ParsePriority(raw string) (Priority, bool) {
 	}
 }
 
+type TaskType string
+
+const (
+	TypeTask   TaskType = "task"
+	TypeMemory TaskType = "memory"
+)
+
+// ParseTaskType normalizes a raw task type string and reports whether it is valid.
+func ParseTaskType(raw string) (TaskType, bool) {
+	switch tt := TaskType(strings.ToLower(strings.TrimSpace(raw))); tt {
+	case TypeTask, TypeMemory:
+		return tt, true
+	default:
+		return "", false
+	}
+}
+
 // ValidateProjectName checks that name is a valid project name across backends.
 func ValidateProjectName(name string) error {
 	invalid := name == "" || name == "." || name == ".." || strings.HasPrefix(name, ".") ||
@@ -77,14 +96,16 @@ type Project struct {
 	Path        string // local folder path (vault backend only; empty for remote backends)
 }
 
-// Task represents a single task.
+// Task represents a single task or memory record.
 type Task struct {
 	ID          int64
 	ProjectName string
 	Title       string
 	Description string
+	Type        TaskType
 	Status      Status
 	Priority    Priority
+	Recall      int
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 	Path        string // local task file path (vault backend only; empty for remote backends)
@@ -103,9 +124,10 @@ type Store interface {
 	SetProjectDescription(name, description string) (*Project, error)
 
 	// Tasks
-	Add(title, description, projectName string, priority Priority) (*Task, error)
+	Add(title, description, projectName string, priority Priority, taskType TaskType) (*Task, error)
 	GetTask(id int64) (*Task, error)
-	List(statusFilter, projectFilter string) ([]Task, error)
+	IncrementRecall(id int64) (*Task, error)
+	List(statusFilter, projectFilter, typeFilter string) ([]Task, error)
 	UpdateTask(id int64, fn func(t *Task) error) (*Task, error)
 	SetStatus(id int64, status Status) (*Task, error)
 	Delete(id int64) error

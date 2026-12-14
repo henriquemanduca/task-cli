@@ -245,3 +245,146 @@ func TestTaskEditOpensFile(t *testing.T) {
 		t.Errorf("expected no changes, got %q", out)
 	}
 }
+
+func TestMemoryCommandsTypeAndRecall(t *testing.T) {
+	ctx := setupTestContext(t)
+	_ = ProjectAdd(ctx, []string{"PROJ", "My Project"})
+
+	// Create a regular task and two memories (via memory add and task add --type memory).
+	_ = TaskAdd(ctx, []string{"-p", "PROJ", "Regular task", "Task body"}) // 1
+
+	out, err := captureStdout(func() error {
+		return MemoryAdd(ctx, []string{"-p", "PROJ", "Arch decision", "Use Markdown"})
+	})
+	if err != nil {
+		t.Fatalf("MemoryAdd: %v", err)
+	}
+	if out != "Memory created successfully (ID: 2) in project 'PROJ'\n" {
+		t.Errorf("unexpected MemoryAdd output: %q", out)
+	}
+
+	out, err = captureStdout(func() error {
+		return TaskAdd(ctx, []string{"-T", "memory", "Root memory", "Standalone note"})
+	})
+	if err != nil {
+		t.Fatalf("TaskAdd -T memory: %v", err)
+	}
+	if out != "Memory created successfully (ID: 3)\n" {
+		t.Errorf("unexpected TaskAdd -T memory output: %q", out)
+	}
+
+	// Mark memory 3 as done so we verify memory list shows all statuses by default.
+	_ = TaskSetDone(ctx, []string{"3"})
+
+	// Invalid type rejected on add, list, update.
+	if err := TaskAdd(ctx, []string{"--type", "note", "Bad"}); err == nil || !strings.Contains(err.Error(), "invalid type") {
+		t.Errorf("expected invalid type on add, got %v", err)
+	}
+	if err := TaskList(ctx, []string{"-T", "note"}); err == nil || !strings.Contains(err.Error(), "invalid type") {
+		t.Errorf("expected invalid type on list, got %v", err)
+	}
+	if err := TaskUpdate(ctx, []string{"1", "--type", "note"}); err == nil || !strings.Contains(err.Error(), "invalid type") {
+		t.Errorf("expected invalid type on update, got %v", err)
+	}
+
+	// task list defaults to type=task only, CSV columns unchanged.
+	out, err = captureStdout(func() error { return TaskList(ctx, nil) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTaskCSV := "id,project,status,title\n1,PROJ,pending,\"Regular task\"\n"
+	if out != wantTaskCSV {
+		t.Errorf("task list default CSV:\n%q\nwant:\n%q", out, wantTaskCSV)
+	}
+
+	// task list -T all -a keeps CSV columns unchanged and includes tasks + memories.
+	out, err = captureStdout(func() error { return TaskList(ctx, []string{"-T", "all", "-a"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAllCSV := "id,project,status,title\n" +
+		"3,-,done,\"Root memory\"\n" +
+		"1,PROJ,pending,\"Regular task\"\n" +
+		"2,PROJ,pending,\"Arch decision\"\n"
+	if out != wantAllCSV {
+		t.Errorf("task list -T all -a CSV:\n%q\nwant:\n%q", out, wantAllCSV)
+	}
+
+	// task view on task: shows Type: task, hides Recall, does not increment.
+	out, err = captureStdout(func() error { return TaskView(ctx, []string{"1"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Type: task\n") || strings.Contains(out, "Recall:") {
+		t.Errorf("unexpected task view output:\n%s", out)
+	}
+	tk1, _ := ctx.Store.GetTask(1)
+	if tk1.Recall != 0 {
+		t.Errorf("expected task recall=0, got %d", tk1.Recall)
+	}
+
+	// task view on memory: increments recall and displays updated value.
+	out, err = captureStdout(func() error { return TaskView(ctx, []string{"2"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Type: memory\n") || !strings.Contains(out, "Recall: 1\n") {
+		t.Errorf("expected Type: memory and Recall: 1 in view:\n%s", out)
+	}
+	out, err = captureStdout(func() error { return TaskView(ctx, []string{"2"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Recall: 2\n") {
+		t.Errorf("expected Recall: 2 on second view:\n%s", out)
+	}
+
+	// memory list shows all statuses by default with type and recall columns.
+	out, err = captureStdout(func() error { return MemoryList(ctx, nil) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantMemCSV := "id,project,type,status,recall,title\n" +
+		"3,-,memory,done,0,\"Root memory\"\n" +
+		"2,PROJ,memory,pending,2,\"Arch decision\"\n"
+	if out != wantMemCSV {
+		t.Errorf("memory list default CSV:\n%q\nwant:\n%q", out, wantMemCSV)
+	}
+
+	// memory list accepts status filter (-s done).
+	out, err = captureStdout(func() error { return MemoryList(ctx, []string{"-s", "done", "-n"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "3,-,memory,done,0,\"Root memory\"\n" {
+		t.Errorf("memory list -s done: %q", out)
+	}
+
+	// Convert memory 2 -> task via update -T task: preserves recall, stops incrementing.
+	if err := TaskUpdate(ctx, []string{"2", "-T", "task"}); err != nil {
+		t.Fatalf("TaskUpdate -T task: %v", err)
+	}
+	out, err = captureStdout(func() error { return TaskView(ctx, []string{"2"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Type: task\n") || strings.Contains(out, "Recall:") {
+		t.Errorf("expected converted task view to omit Recall:\n%s", out)
+	}
+	tk2, _ := ctx.Store.GetTask(2)
+	if tk2.Recall != 2 {
+		t.Errorf("expected preserved recall=2 after convert, got %d", tk2.Recall)
+	}
+
+	// Convert back to memory: view resumes incrementing from 2 -> 3.
+	if err := TaskUpdate(ctx, []string{"2", "--type", "memory"}); err != nil {
+		t.Fatalf("TaskUpdate --type memory: %v", err)
+	}
+	out, err = captureStdout(func() error { return TaskView(ctx, []string{"2"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Recall: 3\n") {
+		t.Errorf("expected Recall: 3 after converting back to memory:\n%s", out)
+	}
+}

@@ -302,29 +302,29 @@ func NewRootCommand() *Command {
 		&Command{
 			Name:        "add",
 			Aliases:     []string{"create", "new"},
-			Description: "Add a new task (optionally inside a project via -p)",
-			Usage:       "task-cli task add [-p <project>] [--priority <prio>] <title> [description]",
+			Description: "Add a new task (optionally inside a project via -p, or as memory via -T)",
+			Usage:       "task-cli task add [-p <project>] [--priority <prio>] [-T <type>] <title> [description]",
 			Run:         TaskAdd,
 		},
 		&Command{
 			Name:        "list",
 			Aliases:     []string{"ls"},
-			Description: "List tasks (default: CSV, pending; -F table for formatted view)",
-			Usage:       "task-cli task list [status] [-p <project>] [-a] [--done] [-t] [-n] [-F <fmt>]",
+			Description: "List tasks (default: CSV, pending, type=task; -F table for formatted view)",
+			Usage:       "task-cli task list [status] [-p <project>] [-T <type>] [-a] [--done] [-t] [-n] [-F <fmt>]",
 			Run:         TaskList,
 		},
 		&Command{
 			Name:        "view",
 			Aliases:     []string{"show", "get"},
-			Description: "View full task details (optional: -t show timestamps)",
+			Description: "View full task details (increments recall for memories; -t shows timestamps)",
 			Usage:       "task-cli task view <id> [-t]",
 			Run:         TaskView,
 		},
 		&Command{
 			Name:        "update",
 			Aliases:     []string{"mod"},
-			Description: "Update a task's title, description, project (-p), priority",
-			Usage:       "task-cli task update <id> [-p <project|none>] [--priority <prio>] [title] [description]",
+			Description: "Update a task's title, description, project (-p), priority, or type (-T)",
+			Usage:       "task-cli task update <id> [-p <project|none>] [--priority <prio>] [-T <type>] [title] [description]",
 			Run:         TaskUpdate,
 		},
 		&Command{
@@ -377,7 +377,56 @@ func NewRootCommand() *Command {
 		},
 	)
 
-	root.AddCommand(projectCmd, taskCmd, &Command{
+	memoryCmd := &Command{
+		Name:        "memory",
+		Aliases:     []string{"mem", "m"},
+		Description: "Manage memory records (tasks with type=memory and recall counter)",
+	}
+	memoryCmd.AddCommand(
+		&Command{
+			Name:        "add",
+			Aliases:     []string{"create", "new"},
+			Description: "Add a new memory record (optionally inside a project via -p)",
+			Usage:       "task-cli memory add [-p <project>] [--priority <prio>] <title> [description]",
+			Run:         MemoryAdd,
+		},
+		&Command{
+			Name:        "list",
+			Aliases:     []string{"ls"},
+			Description: "List memory records (default: CSV, all statuses; -F table for formatted view)",
+			Usage:       "task-cli memory list [status] [-p <project>] [-s <status>] [-a] [--done] [-t] [-n] [-F <fmt>]",
+			Run:         MemoryList,
+		},
+		&Command{
+			Name:        "view",
+			Aliases:     []string{"show", "get"},
+			Description: "View full memory details and increment recall counter (optional: -t show timestamps)",
+			Usage:       "task-cli memory view <id> [-t]",
+			Run:         TaskView,
+		},
+		&Command{
+			Name:        "update",
+			Aliases:     []string{"mod"},
+			Description: "Update a memory's title, description, project (-p), priority, or type (-T)",
+			Usage:       "task-cli memory update <id> [-p <project|none>] [--priority <prio>] [-T <type>] [title] [description]",
+			Run:         TaskUpdate,
+		},
+		&Command{
+			Name:        "edit",
+			Description: "Open the memory's Markdown file in $EDITOR (default: nano)",
+			Usage:       "task-cli memory edit <id>",
+			Run:         TaskEdit,
+		},
+		&Command{
+			Name:        "delete",
+			Aliases:     []string{"del", "rm", "remove"},
+			Description: "Permanently delete a memory record",
+			Usage:       "task-cli memory delete <id>",
+			Run:         TaskDelete,
+		},
+	)
+
+	root.AddCommand(projectCmd, taskCmd, memoryCmd, &Command{
 		Name:        "config",
 		Aliases:     []string{"cfg"},
 		Description: "Open the config file in $EDITOR (created from a template if missing)",

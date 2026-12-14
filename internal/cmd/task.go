@@ -85,12 +85,13 @@ func splitFlagsAndPosArgs(args []string, valueFlags map[string]bool) ([]string, 
 // TaskAdd
 // -----------------------------------------------------------------------------
 
-// TaskAddArgs represents the argument schema for adding a new task.
+// TaskAddArgs represents the argument schema for adding a new task or memory.
 type TaskAddArgs struct {
 	Title       string
 	Description string
 	ProjectName string
 	Priority    vault.Priority
+	Type        vault.TaskType
 }
 
 // TaskAddResult holds the created task and associated project reference.
@@ -99,32 +100,46 @@ type TaskAddResult struct {
 }
 
 // TaskAddAction encapsulates schema parsing, execution, and output formatting for task creation.
-type TaskAddAction struct{}
+type TaskAddAction struct {
+	FixedType vault.TaskType
+}
 
-// Parse parses flags and positional arguments for creating a task.
+// Parse parses flags and positional arguments for creating a task or memory.
 func (a *TaskAddAction) Parse(ctx *Context, args []string) (TaskAddArgs, error) {
 	addCmd := flag.NewFlagSet("add", flag.ContinueOnError)
 	var projectName string
 	var priority string
+	var taskType string
 
 	addCmd.StringVar(&projectName, "p", "", "Project name to create the task in (shorthand)")
 	addCmd.StringVar(&projectName, "proj", "", "Project name to create the task in")
 	addCmd.StringVar(&projectName, "project", "", "Project name to create the task in")
 	addCmd.StringVar(&priority, "priority", "medium", "Task priority (e.g. low, medium, high)")
 
-	flagArgs, posArgs := splitFlagsAndPosArgs(args, map[string]bool{
+	valueFlags := map[string]bool{
 		"-p":         true,
 		"--proj":     true,
 		"--project":  true,
 		"--priority": true,
-	})
+	}
+	if a.FixedType == "" {
+		addCmd.StringVar(&taskType, "T", string(vault.TypeTask), "Task type (task, memory) (shorthand)")
+		addCmd.StringVar(&taskType, "type", string(vault.TypeTask), "Task type (task, memory)")
+		valueFlags["-T"] = true
+		valueFlags["--type"] = true
+	}
+
+	flagArgs, posArgs := splitFlagsAndPosArgs(args, valueFlags)
 
 	if err := addCmd.Parse(flagArgs); err != nil {
 		return TaskAddArgs{}, err
 	}
 
 	if len(posArgs) < 1 {
-		return TaskAddArgs{}, fmt.Errorf("'title' is required.\nUsage: task-cli task add [-p <project>] [--priority <prio>] <title> [description]")
+		if a.FixedType == vault.TypeMemory {
+			return TaskAddArgs{}, fmt.Errorf("'title' is required.\nUsage: task-cli memory add [-p <project>] [--priority <prio>] <title> [description]")
+		}
+		return TaskAddArgs{}, fmt.Errorf("'title' is required.\nUsage: task-cli task add [-p <project>] [--priority <prio>] [-T <type>] <title> [description]")
 	}
 
 	title := strings.TrimSpace(posArgs[0])
@@ -138,17 +153,26 @@ func (a *TaskAddAction) Parse(ctx *Context, args []string) (TaskAddArgs, error) 
 		return TaskAddArgs{}, fmt.Errorf("invalid priority '%s'. Valid options: low, medium, high, urgent", priority)
 	}
 
+	parsedType := a.FixedType
+	if parsedType == "" {
+		parsedType, ok = vault.ParseTaskType(taskType)
+		if !ok {
+			return TaskAddArgs{}, fmt.Errorf("invalid type '%s'. Valid options: task, memory", taskType)
+		}
+	}
+
 	return TaskAddArgs{
 		Title:       title,
 		Description: description,
 		ProjectName: strings.TrimSpace(projectName),
 		Priority:    parsedPriority,
+		Type:        parsedType,
 	}, nil
 }
 
 // Execute writes the new task file into the vault.
 func (a *TaskAddAction) Execute(ctx *Context, args TaskAddArgs) (*TaskAddResult, error) {
-	task, err := ctx.Store.Add(args.Title, args.Description, args.ProjectName, args.Priority)
+	task, err := ctx.Store.Add(args.Title, args.Description, args.ProjectName, args.Priority, args.Type)
 	if err != nil {
 		if errors.Is(err, vault.ErrProjectNotFound) {
 			return nil, fmt.Errorf("project '%s' not found", args.ProjectName)
@@ -160,30 +184,44 @@ func (a *TaskAddAction) Execute(ctx *Context, args TaskAddArgs) (*TaskAddResult,
 
 // Format renders task creation confirmation.
 func (a *TaskAddAction) Format(ctx *Context, w io.Writer, res *TaskAddResult) error {
+	label := "Task"
+	if res.Task.Type == vault.TypeMemory {
+		label = "Memory"
+	}
 	if res.Task.ProjectName != "" {
-		_, err := fmt.Fprintf(w, "Task created successfully (ID: %d) in project '%s'\n", res.Task.ID, res.Task.ProjectName)
+		_, err := fmt.Fprintf(w, "%s created successfully (ID: %d) in project '%s'\n", label, res.Task.ID, res.Task.ProjectName)
 		return err
 	}
-	_, err := fmt.Fprintf(w, "Task created successfully (ID: %d)\n", res.Task.ID)
+	_, err := fmt.Fprintf(w, "%s created successfully (ID: %d)\n", label, res.Task.ID)
 	return err
 }
 
 // TaskAddHandler is the standardized handler instance for TaskAddAction.
 var TaskAddHandler = NewActionHandler(&TaskAddAction{})
 
+// MemoryAddHandler is the standardized handler instance for creating memory records.
+var MemoryAddHandler = NewActionHandler(&TaskAddAction{FixedType: vault.TypeMemory})
+
 // TaskAdd adiciona uma nova tarefa ao vault.
 func TaskAdd(ctx *Context, args []string) error {
 	return TaskAddHandler.Run(ctx, args)
+}
+
+// MemoryAdd adiciona uma nova memória (type=memory) ao vault.
+func MemoryAdd(ctx *Context, args []string) error {
+	return MemoryAddHandler.Run(ctx, args)
 }
 
 // -----------------------------------------------------------------------------
 // TaskList
 // -----------------------------------------------------------------------------
 
-// TaskListArgs represents the argument schema for listing tasks.
+// TaskListArgs represents the argument schema for listing tasks or memories.
 type TaskListArgs struct {
 	StatusFilter string
 	ProjectName  string
+	TypeFilter   string
+	MemoryMode   bool
 	ShowTime     bool
 	NoHeader     bool
 	Format       string
@@ -191,16 +229,19 @@ type TaskListArgs struct {
 
 // TaskListResult holds query results and formatting options for task listing.
 type TaskListResult struct {
-	Tasks    []vault.Task
-	ShowTime bool
-	NoHeader bool
-	Format   string
+	Tasks      []vault.Task
+	MemoryMode bool
+	ShowTime   bool
+	NoHeader   bool
+	Format     string
 }
 
 // TaskListAction encapsulates schema parsing, execution, and output formatting for listing tasks.
-type TaskListAction struct{}
+type TaskListAction struct {
+	MemoryMode bool
+}
 
-// Parse parses arguments and flags for listing tasks.
+// Parse parses arguments and flags for listing tasks or memories.
 func (a *TaskListAction) Parse(ctx *Context, args []string) (TaskListArgs, error) {
 	listCmd := flag.NewFlagSet("list", flag.ContinueOnError)
 	var showTime bool
@@ -209,6 +250,7 @@ func (a *TaskListAction) Parse(ctx *Context, args []string) (TaskListArgs, error
 	var noHeader bool
 	var projectName string
 	var statusFlag string
+	var typeFlag string
 	var format string
 
 	defaultFormat := FormatCSV
@@ -231,14 +273,22 @@ func (a *TaskListAction) Parse(ctx *Context, args []string) (TaskListArgs, error
 	listCmd.StringVar(&statusFlag, "s", "", "Filter tasks by status (shorthand)")
 	listCmd.StringVar(&statusFlag, "status", "", "Filter tasks by status")
 
-	flagArgs, posArgs := splitFlagsAndPosArgs(args, map[string]bool{
+	valueFlags := map[string]bool{
 		"-p":        true,
 		"--project": true,
 		"-s":        true,
 		"--status":  true,
 		"-F":        true,
 		"--format":  true,
-	})
+	}
+	if !a.MemoryMode {
+		listCmd.StringVar(&typeFlag, "T", string(vault.TypeTask), "Filter tasks by type (task, memory, all) (shorthand)")
+		listCmd.StringVar(&typeFlag, "type", string(vault.TypeTask), "Filter tasks by type (task, memory, all)")
+		valueFlags["-T"] = true
+		valueFlags["--type"] = true
+	}
+
+	flagArgs, posArgs := splitFlagsAndPosArgs(args, valueFlags)
 
 	if err := listCmd.Parse(flagArgs); err != nil {
 		return TaskListArgs{}, err
@@ -247,6 +297,24 @@ func (a *TaskListAction) Parse(ctx *Context, args []string) (TaskListArgs, error
 	resolvedFmt, err := validateFormat(format)
 	if err != nil {
 		return TaskListArgs{}, err
+	}
+
+	var typeFilter string
+	if a.MemoryMode {
+		typeFilter = string(vault.TypeMemory)
+	} else {
+		rawType := strings.ToLower(strings.TrimSpace(typeFlag))
+		if rawType == "all" {
+			typeFilter = ""
+		} else if rawType == "" {
+			typeFilter = string(vault.TypeTask)
+		} else {
+			tt, ok := vault.ParseTaskType(rawType)
+			if !ok {
+				return TaskListArgs{}, fmt.Errorf("invalid type '%s'. Valid options: all, task, memory", typeFlag)
+			}
+			typeFilter = string(tt)
+		}
 	}
 
 	var statusFilter string
@@ -265,6 +333,8 @@ func (a *TaskListAction) Parse(ctx *Context, args []string) (TaskListArgs, error
 			return TaskListArgs{}, fmt.Errorf("invalid status '%s'. Valid options: all, pending, in-progress, done", posStatus)
 		}
 		statusFilter = string(status)
+	} else if a.MemoryMode {
+		statusFilter = ""
 	} else {
 		statusFilter = string(vault.StatusPending)
 	}
@@ -272,6 +342,8 @@ func (a *TaskListAction) Parse(ctx *Context, args []string) (TaskListArgs, error
 	return TaskListArgs{
 		StatusFilter: statusFilter,
 		ProjectName:  projectName,
+		TypeFilter:   typeFilter,
+		MemoryMode:   a.MemoryMode,
 		ShowTime:     showTime,
 		NoHeader:     noHeader,
 		Format:       resolvedFmt,
@@ -280,16 +352,17 @@ func (a *TaskListAction) Parse(ctx *Context, args []string) (TaskListArgs, error
 
 // Execute reads tasks from the vault according to filters.
 func (a *TaskListAction) Execute(ctx *Context, args TaskListArgs) (*TaskListResult, error) {
-	tasks, err := ctx.Store.List(args.StatusFilter, args.ProjectName)
+	tasks, err := ctx.Store.List(args.StatusFilter, args.ProjectName, args.TypeFilter)
 	if err != nil {
 		return nil, fmt.Errorf("querying tasks: %w", err)
 	}
 
 	return &TaskListResult{
-		Tasks:    tasks,
-		ShowTime: args.ShowTime,
-		NoHeader: args.NoHeader,
-		Format:   args.Format,
+		Tasks:      tasks,
+		MemoryMode: args.MemoryMode,
+		ShowTime:   args.ShowTime,
+		NoHeader:   args.NoHeader,
+		Format:     args.Format,
 	}, nil
 }
 
@@ -300,9 +373,14 @@ func (a *TaskListAction) Format(ctx *Context, w io.Writer, res *TaskListResult) 
 	}
 
 	isTable := res.Format == FormatTable
-	cols := []string{"id", "project", "status", "title"}
-	if isTable {
-		cols = []string{"id", "project", "status", "priority", "title"}
+	var cols []string
+	switch {
+	case isTable:
+		cols = []string{"id", "project", "type", "status", "priority", "recall", "title"}
+	case res.MemoryMode:
+		cols = []string{"id", "project", "type", "status", "recall", "title"}
+	default:
+		cols = []string{"id", "project", "status", "title"}
 	}
 	if res.ShowTime {
 		cols = append(cols, "created_at")
@@ -314,17 +392,33 @@ func (a *TaskListAction) Format(ctx *Context, w io.Writer, res *TaskListResult) 
 		if proj == "" {
 			proj = "-"
 		}
+		recallStr := "-"
+		if t.Type == vault.TypeMemory {
+			recallStr = strconv.Itoa(t.Recall)
+		}
 
 		var row []string
-		if isTable {
+		switch {
+		case isTable:
 			row = []string{
 				fmt.Sprintf("%04d", t.ID),
 				proj,
+				string(t.Type),
 				string(t.Status),
 				string(t.Priority),
+				recallStr,
 				cleanOneLine(t.Title),
 			}
-		} else {
+		case res.MemoryMode:
+			row = []string{
+				strconv.FormatInt(t.ID, 10),
+				proj,
+				string(t.Type),
+				string(t.Status),
+				recallStr,
+				cleanOneLine(t.Title),
+			}
+		default:
 			row = []string{
 				strconv.FormatInt(t.ID, 10),
 				proj,
@@ -346,9 +440,17 @@ func (a *TaskListAction) Format(ctx *Context, w io.Writer, res *TaskListResult) 
 // TaskListHandler is the standardized handler instance for TaskListAction.
 var TaskListHandler = NewActionHandler(&TaskListAction{})
 
-// TaskList lista tarefas filtrando por status e/ou projeto.
+// MemoryListHandler is the standardized handler instance for listing memory records.
+var MemoryListHandler = NewActionHandler(&TaskListAction{MemoryMode: true})
+
+// TaskList lista tarefas filtrando por status, projeto e/ou tipo.
 func TaskList(ctx *Context, args []string) error {
 	return TaskListHandler.Run(ctx, args)
+}
+
+// MemoryList lista memórias filtrando por projeto e/ou status.
+func MemoryList(ctx *Context, args []string) error {
+	return MemoryListHandler.Run(ctx, args)
 }
 
 // -----------------------------------------------------------------------------
@@ -396,9 +498,9 @@ func (a *TaskViewAction) Parse(ctx *Context, args []string) (TaskViewArgs, error
 	}, nil
 }
 
-// Execute reads the task file from the vault.
+// Execute reads the task file from the vault and increments recall for memory records.
 func (a *TaskViewAction) Execute(ctx *Context, args TaskViewArgs) (*TaskViewResult, error) {
-	t, err := ctx.Store.GetTask(args.ID)
+	t, err := ctx.Store.IncrementRecall(args.ID)
 	if err != nil {
 		return nil, taskError(args.ID, err)
 	}
@@ -416,8 +518,12 @@ func (a *TaskViewAction) Format(ctx *Context, w io.Writer, res *TaskViewResult) 
 	fmt.Fprintf(w, "Task: %04d\n", t.ID)
 	fmt.Fprintf(w, "Project: %s\n", proj)
 	fmt.Fprintf(w, "Title: %s\n", t.Title)
+	fmt.Fprintf(w, "Type: %s\n", t.Type)
 	fmt.Fprintf(w, "Status: %s\n", t.Status)
 	fmt.Fprintf(w, "Priority: %s\n", t.Priority)
+	if t.Type == vault.TypeMemory {
+		fmt.Fprintf(w, "Recall: %d\n", t.Recall)
+	}
 	if res.ShowTime {
 		fmt.Fprintf(w, "Created At: %s\n", t.CreatedAt.Local().Format("2006-01-02 15:04:05"))
 		fmt.Fprintf(w, "Updated At: %s\n", t.UpdatedAt.Local().Format("2006-01-02 15:04:05"))
@@ -453,6 +559,7 @@ type TaskUpdateArgs struct {
 	ProjectName string
 	ClearProj   bool
 	Priority    vault.Priority
+	Type        vault.TaskType
 	HasTitle    bool
 	HasDesc     bool
 }
@@ -468,22 +575,27 @@ type TaskUpdateAction struct{}
 // Parse parses arguments and flags for updating a task.
 func (a *TaskUpdateAction) Parse(ctx *Context, args []string) (TaskUpdateArgs, error) {
 	if len(args) < 1 {
-		return TaskUpdateArgs{}, fmt.Errorf("task ID is required.\nUsage: task-cli task update <id> [-p <project|none>] [--priority <prio>] [title] [description]")
+		return TaskUpdateArgs{}, fmt.Errorf("task ID is required.\nUsage: task-cli task update <id> [-p <project|none>] [--priority <prio>] [-T <type>] [title] [description]")
 	}
 
 	updateCmd := flag.NewFlagSet("update", flag.ContinueOnError)
 	var projectStr string
 	var priority string
+	var taskTypeStr string
 	updateCmd.StringVar(&projectStr, "p", "", "Move task to project name (or 'none' to detach)")
 	updateCmd.StringVar(&projectStr, "proj", "", "Move task to project name (or 'none' to detach)")
 	updateCmd.StringVar(&projectStr, "project", "", "Move task to project name (or 'none' to detach)")
 	updateCmd.StringVar(&priority, "priority", "", "Update task priority (e.g. low, medium, high)")
+	updateCmd.StringVar(&taskTypeStr, "T", "", "Update task type (task, memory) (shorthand)")
+	updateCmd.StringVar(&taskTypeStr, "type", "", "Update task type (task, memory)")
 
 	flagArgs, posArgs := splitFlagsAndPosArgs(args, map[string]bool{
 		"-p":         true,
 		"--proj":     true,
 		"--project":  true,
 		"--priority": true,
+		"-T":         true,
+		"--type":     true,
 	})
 
 	if err := updateCmd.Parse(flagArgs); err != nil {
@@ -491,7 +603,7 @@ func (a *TaskUpdateAction) Parse(ctx *Context, args []string) (TaskUpdateArgs, e
 	}
 
 	if len(posArgs) < 1 {
-		return TaskUpdateArgs{}, fmt.Errorf("task ID is required.\nUsage: task-cli task update <id> [-p <project|none>] [--priority <prio>] [title] [description]")
+		return TaskUpdateArgs{}, fmt.Errorf("task ID is required.\nUsage: task-cli task update <id> [-p <project|none>] [--priority <prio>] [-T <type>] [title] [description]")
 	}
 
 	id, err := parseTaskID(posArgs[0])
@@ -533,6 +645,15 @@ func (a *TaskUpdateAction) Parse(ctx *Context, args []string) (TaskUpdateArgs, e
 		}
 	}
 
+	var parsedType vault.TaskType
+	if taskTypeStr != "" {
+		var ok bool
+		parsedType, ok = vault.ParseTaskType(taskTypeStr)
+		if !ok {
+			return TaskUpdateArgs{}, fmt.Errorf("invalid type '%s'. Valid options: task, memory", taskTypeStr)
+		}
+	}
+
 	return TaskUpdateArgs{
 		ID:          id,
 		Title:       title,
@@ -540,6 +661,7 @@ func (a *TaskUpdateAction) Parse(ctx *Context, args []string) (TaskUpdateArgs, e
 		ProjectName: projectName,
 		ClearProj:   clearProj,
 		Priority:    parsedPriority,
+		Type:        parsedType,
 		HasTitle:    hasTitle,
 		HasDesc:     hasDesc,
 	}, nil
@@ -561,6 +683,9 @@ func (a *TaskUpdateAction) Execute(ctx *Context, args TaskUpdateArgs) (*TaskUpda
 		}
 		if args.Priority != "" {
 			t.Priority = args.Priority
+		}
+		if args.Type != "" {
+			t.Type = args.Type
 		}
 		return nil
 	})
@@ -693,8 +818,10 @@ func (a *TaskEditAction) Execute(ctx *Context, args TaskEditArgs) (*TaskEditResu
 	_, err = ctx.Store.UpdateTask(args.ID, func(tk *store.Task) error {
 		tk.Title = parsed.Title
 		tk.Description = parsed.Description
+		tk.Type = parsed.Type
 		tk.Status = parsed.Status
 		tk.Priority = parsed.Priority
+		tk.Recall = parsed.Recall
 		return nil
 	})
 	if err != nil {

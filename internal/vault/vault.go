@@ -14,7 +14,6 @@
 package vault
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -37,6 +36,8 @@ var (
 	ErrTaskNotFound       = store.ErrTaskNotFound
 	ErrInvalidStatus      = store.ErrInvalidStatus
 	ErrInvalidPriority    = store.ErrInvalidPriority
+	ErrInvalidType        = store.ErrInvalidType
+	ErrInvalidRecall      = store.ErrInvalidRecall
 )
 
 // ProjectFile is the hidden settings file inside a project folder.
@@ -67,6 +68,18 @@ const (
 // ParsePriority normalizes a raw priority string and reports whether it is valid.
 func ParsePriority(raw string) (Priority, bool) {
 	return store.ParsePriority(raw)
+}
+
+type TaskType = store.TaskType
+
+const (
+	TypeTask   = store.TypeTask
+	TypeMemory = store.TypeMemory
+)
+
+// ParseTaskType normalizes a raw task type string and reports whether it is valid.
+func ParseTaskType(raw string) (TaskType, bool) {
+	return store.ParseTaskType(raw)
 }
 
 // Project is a folder in the vault root; its name is the folder name.
@@ -253,14 +266,6 @@ func (s *Store) loadProject(dirName string) (*Project, error) {
 // Tasks
 // -----------------------------------------------------------------------------
 
-type taskMeta struct {
-	Status   Status         `yaml:"status"`
-	Priority Priority       `yaml:"priority"`
-	Created  time.Time      `yaml:"created"`
-	Updated  time.Time      `yaml:"updated"`
-	Extra    map[string]any `yaml:",inline"`
-}
-
 var taskFileRe = regexp.MustCompile(`^(\d+)(?:-.*)?\.md$`)
 
 // taskFile is a task location discovered while scanning the vault.
@@ -371,42 +376,14 @@ func loadTask(f taskFile) (*Task, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading task %d: %w", f.id, err)
 	}
-	var meta taskMeta
-	body, err := splitFrontmatter(data, &meta)
+	t, err := store.ParseTaskMarkdown(data)
 	if err != nil {
 		return nil, fmt.Errorf("parsing %s: %w", f.path, err)
 	}
-	title, desc := splitTitle(body)
-
-	t := &Task{
-		ID:          f.id,
-		ProjectName: f.project,
-		Title:       title,
-		Description: desc,
-		Status:      StatusPending,
-		Priority:    PriorityMedium,
-		CreatedAt:   meta.Created,
-		UpdatedAt:   meta.Updated,
-		Path:        f.path,
-		Extra:       meta.Extra,
-	}
-	if st, ok := ParseStatus(string(meta.Status)); ok {
-		t.Status = st
-	}
-	if pr, ok := ParsePriority(string(meta.Priority)); ok {
-		t.Priority = pr
-	}
+	t.ID = f.id
+	t.ProjectName = f.project
+	t.Path = f.path
 	return t, nil
-}
-
-// splitTitle takes the first "# Heading" as the title; the rest is the description.
-func splitTitle(body string) (string, string) {
-	body = strings.TrimLeft(body, "\r\n")
-	first, rest, _ := strings.Cut(body, "\n")
-	if strings.HasPrefix(first, "# ") {
-		return strings.TrimSpace(first[2:]), strings.TrimSpace(rest)
-	}
-	return "", strings.TrimSpace(body)
 }
 
 func renderTask(t *Task) ([]byte, error) {
@@ -448,13 +425,20 @@ func (s *Store) saveTaskTo(t *Task, target string) error {
 	return nil
 }
 
-// Add creates a new pending task. projectName may be empty (task in vault root).
-func (s *Store) Add(title, description, projectName string, priority Priority) (*Task, error) {
+// Add creates a new pending task or memory record. projectName may be empty (vault root).
+func (s *Store) Add(title, description, projectName string, priority Priority, taskType TaskType) (*Task, error) {
 	if priority == "" {
 		priority = PriorityMedium
 	}
 	if _, ok := ParsePriority(string(priority)); !ok {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidPriority, priority)
+	}
+	if taskType == "" {
+		taskType = TypeTask
+	}
+	parsedType, ok := ParseTaskType(string(taskType))
+	if !ok {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidType, taskType)
 	}
 	if projectName != "" {
 		p, err := s.GetProject(projectName)
@@ -477,8 +461,10 @@ func (s *Store) Add(title, description, projectName string, priority Priority) (
 		ProjectName: projectName,
 		Title:       strings.TrimSpace(title),
 		Description: strings.TrimSpace(description),
+		Type:        parsedType,
 		Status:      StatusPending,
 		Priority:    priority,
+		Recall:      0,
 		CreatedAt:   ts,
 		UpdatedAt:   ts,
 	}
@@ -497,14 +483,38 @@ func (s *Store) GetTask(id int64) (*Task, error) {
 	return loadTask(*f)
 }
 
-// List returns tasks filtered by status and project name (both optional),
+// IncrementRecall increments the recall counter for a memory record without modifying UpdatedAt.
+// For non-memory tasks, it returns the task unchanged without writing to disk.
+func (s *Store) IncrementRecall(id int64) (*Task, error) {
+	t, err := s.GetTask(id)
+	if err != nil {
+		return nil, err
+	}
+	if t.Type != TypeMemory {
+		return t, nil
+	}
+	t.Recall++
+	if err := s.saveTask(t); err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+// List returns tasks filtered by status, project name, and type (all optional),
 // ordered by project name then ID.
-func (s *Store) List(statusFilter, projectFilter string) ([]Task, error) {
+func (s *Store) List(statusFilter, projectFilter, typeFilter string) ([]Task, error) {
 	var status Status
 	if statusFilter != "" {
 		var ok bool
 		if status, ok = ParseStatus(statusFilter); !ok {
 			return nil, fmt.Errorf("%w: %q", ErrInvalidStatus, statusFilter)
+		}
+	}
+	var taskType TaskType
+	if typeFilter != "" {
+		var ok bool
+		if taskType, ok = ParseTaskType(typeFilter); !ok {
+			return nil, fmt.Errorf("%w: %q", ErrInvalidType, typeFilter)
 		}
 	}
 	files, err := s.scanTaskFiles()
@@ -521,6 +531,9 @@ func (s *Store) List(statusFilter, projectFilter string) ([]Task, error) {
 			return nil, err
 		}
 		if status != "" && t.Status != status {
+			continue
+		}
+		if taskType != "" && t.Type != taskType {
 			continue
 		}
 		tasks = append(tasks, *t)
@@ -546,6 +559,20 @@ func (s *Store) UpdateTask(id int64, fn func(t *Task) error) (*Task, error) {
 	}
 	if _, ok := ParsePriority(string(t.Priority)); !ok {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidPriority, t.Priority)
+	}
+	if _, ok := ParseStatus(string(t.Status)); !ok {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidStatus, t.Status)
+	}
+	if t.Type == "" {
+		t.Type = TypeTask
+	}
+	parsedType, ok := ParseTaskType(string(t.Type))
+	if !ok {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidType, t.Type)
+	}
+	t.Type = parsedType
+	if t.Recall < 0 {
+		return nil, fmt.Errorf("%w: %d", ErrInvalidRecall, t.Recall)
 	}
 	if t.ProjectName != "" {
 		p, err := s.GetProject(t.ProjectName)
@@ -591,49 +618,6 @@ func (s *Store) Delete(id int64) error {
 // -----------------------------------------------------------------------------
 // Helpers
 // -----------------------------------------------------------------------------
-
-var frontmatterDelim = []byte("---")
-
-// splitFrontmatter decodes a leading YAML frontmatter block into v and returns the body.
-// Files without frontmatter return the whole content as body.
-func splitFrontmatter(data []byte, v any) (string, error) {
-	data = bytes.TrimPrefix(data, []byte("\ufeff"))
-	normalized := bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
-	if !bytes.HasPrefix(normalized, []byte("---\n")) {
-		return string(normalized), nil
-	}
-	rest := normalized[4:]
-	var yamlPart, body []byte
-	if bytes.HasPrefix(rest, []byte("---\n")) || bytes.Equal(rest, frontmatterDelim) {
-		yamlPart, body = nil, bytes.TrimPrefix(rest, frontmatterDelim)
-	} else {
-		end := bytes.Index(rest, []byte("\n---"))
-		if end < 0 {
-			return "", errors.New("unterminated frontmatter")
-		}
-		yamlPart = rest[:end+1]
-		body = rest[end+4:]
-	}
-	if len(bytes.TrimSpace(yamlPart)) > 0 {
-		if err := yaml.Unmarshal(yamlPart, v); err != nil {
-			return "", fmt.Errorf("invalid frontmatter: %w", err)
-		}
-	}
-	return strings.TrimPrefix(string(body), "\n"), nil
-}
-
-func joinFrontmatter(meta any, body string) ([]byte, error) {
-	y, err := yaml.Marshal(meta)
-	if err != nil {
-		return nil, fmt.Errorf("encoding frontmatter: %w", err)
-	}
-	var b bytes.Buffer
-	b.WriteString("---\n")
-	b.Write(y)
-	b.WriteString("---\n")
-	b.WriteString(body)
-	return b.Bytes(), nil
-}
 
 func writeFileAtomic(path string, data []byte) error {
 	dir := filepath.Dir(path)

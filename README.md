@@ -21,8 +21,10 @@ Task file:
 
 ```markdown
 ---
+type: task               # task | memory
 status: pending          # pending | in-progress | done
 priority: high           # low | medium | high | urgent
+recall: 0                # present for memory records (or tasks with recall > 0)
 created: 2026-11-25T10:00:00-03:00
 updated: 2026-11-25T10:00:00-03:00
 ---
@@ -74,8 +76,12 @@ When `backend: pocketbase` is configured (PocketBase v0.23+):
 - Authentication uses a token (`pocketbase.token` or `TASK_CLI_PB_TOKEN`). Using a
   superuser impersonation token allows **lazy auto-setup**: on the first request that
   hits missing collections, `task-cli` automatically creates the `projects` and `tasks`
-  collections (with a unique integer `seq` field on `tasks` so numeric task IDs work
-  identically to the local vault).
+  collections (with a unique integer `seq` field, `type` select `task`/`memory`, and
+  integer `recall` field on `tasks`).
+- **Existing PocketBase collections**: if your `tasks` collection was created before
+  `type` and `recall` were added, add two fields manually in the PocketBase Admin UI:
+  `type` (Select, single value: `task`, `memory`) and `recall` (Number, integer only,
+  min `0`). Records with an empty `type` are treated as `task` with `recall = 0`.
 - `task delete <id>` permanently removes the task record from the `tasks` collection.
 - `task edit <id>` renders the task to a temporary Markdown file, opens it in `$EDITOR`,
   and saves changes back to PocketBase.
@@ -96,19 +102,29 @@ task-cli project update "Task CLI" --name "New name"          # renames the fold
 task-cli project update "Task CLI" --desc "New description"   # --desc "" clears it
 
 # Tasks
-task-cli task add "Title" "Description"                       # vault root
-task-cli task add -p "Task CLI" --priority high "Title"       # inside project "Task CLI"
-task-cli task list                                            # pending (default)
+task-cli task add "Title" "Description"                       # vault root (default: type=task)
+task-cli task add -p "Task CLI" --priority high -T memory "Title"
+task-cli task list                                            # pending tasks (type=task by default)
 task-cli task list -a | --done | in-progress                  # status filters
+task-cli task list -T all | -T memory                         # type filters (task, memory, all)
 task-cli task list -p "Task CLI" -t -n                        # project filter, date column, no header
-task-cli task view 3 [-t]                                     # alias: show, get
+task-cli task view 3 [-t]                                     # alias: show, get (increments recall for memories)
 task-cli task update 3 "New title" "New description"          # alias: mod
-task-cli task update 3 -p Other | -p none --priority urgent   # move / detach / reprioritize
+task-cli task update 3 -p Other | -p none --priority urgent -T memory
 task-cli task edit 3                                          # open the .md in $EDITOR (default nano)
 task-cli task status 3 [in-progress]                          # show or set status
 task-cli task start 3 | done 3 | pending 3                    # status shortcuts
 task-cli task prio 3 urgent
 task-cli task delete 3                                        # permanently delete the task
+
+# Memories (aliases: mem, m)
+task-cli memory add "Title" "Description"                     # creates record with type=memory
+task-cli memory add -p "Task CLI" --priority high "Title"
+task-cli memory list [-p "Task CLI"] [-s <status>] [-t] [-n]  # all statuses by default; alias: ls
+task-cli memory view 3 [-t]                                   # increments recall counter; alias: show, get
+task-cli memory update 3 [-p <project|none>] [-T <type>] [title] [description]
+task-cli memory edit 3                                        # open the .md in $EDITOR
+task-cli memory delete 3                                      # permanently delete the memory
 ```
 
 Global flags: `-F/--format csv|table` (anywhere in the command line), `-h/--help`,
@@ -119,14 +135,19 @@ Global flags: `-F/--format csv|table` (anywhere in the command line), `-h/--help
 - There is no aborted/cancelled status: a task that is stopped or cancelled is deleted.
 - `delete` permanently removes the task (deletes the `.md` file in the vault, or the
   record in PocketBase).
-- `list` output is CSV with a header by default (`-n` hides it; `title` in `task list`
-  and non-empty `description` in `project list -d` are always quoted). Nothing is
-  printed when there are no rows.
+- `recall` is an automatic read counter that increments only on `view` (`task view` /
+  `memory view`) and only for records with `type: memory`. In the local vault,
+  incrementing `recall` leaves `updated` unchanged. Converting a record between
+  `memory` and `task` preserves its existing `recall` count.
+- `list` output is CSV with a header by default (`-n` hides it; `title` in `task list` /
+  `memory list` and non-empty `description` in `project list -d` are always quoted).
+  Nothing is printed when there are no rows.
 
 ```
-# task list columns (csv):   id, project, status, title [, created_at]
-# task list columns (table): ID  PROJECT  STATUS  PRIORITY  TITLE  [CREATED_AT]
-# project list columns:      name [, description]
+# task list columns (csv):    id, project, status, title [, created_at]
+# memory list columns (csv):  id, project, type, status, recall, title [, created_at]
+# list columns (table):       ID  PROJECT  TYPE  STATUS  PRIORITY  RECALL  TITLE  [CREATED_AT]
+# project list columns:       name [, description]
 ```
 
 ## Build & test

@@ -21,14 +21,16 @@ binary, or `./dist/task-cli` from a source checkout (`make build`).
   project live in the vault root.
 - Task file name: `<id>-<slug>.md` (e.g. `Task CLI/0003-ajustar-filtro.md`). IDs are
   global across the vault and never reused (counter `next_id` in `<vault>/.task-cli.yaml`).
-- Task file content: YAML frontmatter (`status`, `priority`, `created`,
+- Task file content: YAML frontmatter (`type`, `status`, `priority`, optional `recall`, `created`,
   `updated`), then `# Title`, then the
   description in Markdown.
 - `<project>/.project.yaml` holds only an optional `description` (created by `project add`).
 - Config: `~/.config/task-cli/config.yaml` supports `backend: vault` (default, with `vault: <path>`)
   or `backend: pocketbase` (with `pocketbase.url` and `pocketbase.token`, or env vars
   `TASK_CLI_BACKEND`, `TASK_CLI_PB_URL`, `TASK_CLI_PB_TOKEN`; lazy auto-setup creates
-  `projects` and `tasks` collections with a numeric `seq` field on first use). `task-cli config`
+  `projects` and `tasks` collections with `seq`, `type`, and `recall` fields on first use;
+  existing PocketBase `tasks` collections need `type` (select: `task`, `memory`) and
+  `recall` (number, integer, min 0) added manually). `task-cli config`
   opens it in `$EDITOR` (interactive — don't run it as an agent; edit the file directly).
 - For tests/demos, use a throwaway vault: `TASK_CLI_VAULT=/tmp/v task-cli ...`
   or `task-cli --vault /tmp/v ...`.
@@ -48,25 +50,28 @@ task-cli project update Backlog --desc "New description"        # --desc "" clea
 
 ## Tasks
 
+Types: `task` (default), `memory`. `recall` is an automatic read counter incremented only on `view` for `type=memory` records (preserving `updated` in the local vault; switching `memory` <-> `task` preserves the existing `recall` value).
 Statuses: `pending`, `in-progress`, `done`. There is no aborted/cancelled status — to cancel or stop a task, delete it (`task delete` permanently removes it).
 Priorities: `low`, `medium`, `high`, `urgent`.
 
 ```bash
 task-cli task add "Standalone Task" "Description"         # aliases: create, new
-task-cli task add -p Backlog --priority high "Project Task"
+task-cli task add -p Backlog --priority high -T task "Project Task"
 
-task-cli task list              # pending tasks (default), CSV with header; alias: ls
+task-cli task list              # pending tasks (type=task default), CSV with header; alias: ls
 task-cli task list -a           # all statuses
+task-cli task list -T all       # all types (task + memory); -T memory for memories only
 task-cli task list --done       # only done
 task-cli task list in-progress  # positional status filter (or -s/--status)
 task-cli task list -p Backlog   # filter by project name
 task-cli task list -n -t        # no header, with created_at column
 
-task-cli task view 1            # details + file path (aliases: show, get); -t for timestamps
+task-cli task view 1            # details + file path (aliases: show, get); -t for timestamps; increments recall for memory
 task-cli task update 1 "New title" "New description"   # alias: mod
 task-cli task update 1 -p Other     # move to project "Other" (moves the file)
 task-cli task update 1 -p none      # move back to the vault root
 task-cli task update 1 --priority urgent
+task-cli task update 1 -T memory    # change type (task | memory); preserves recall
 task-cli task edit 1            # open the task's .md in $EDITOR (default nano)
 task-cli task prio 1 high       # aliases: priority, set-prio, set-priority
 task-cli task status 1          # show status
@@ -75,6 +80,20 @@ task-cli task start 1           # set-in-progress
 task-cli task done 1            # set-done
 task-cli task pending 1         # set-pending
 task-cli task delete 1          # permanently delete task (aliases: del, rm, remove)
+```
+
+## Memories
+
+Dedicated command group for `type=memory` records (`memory`, aliases: `mem`, `m`):
+
+```bash
+task-cli memory add "Architecture Decision" "Details..."   # aliases: create, new; supports -p, --priority
+task-cli memory list            # all statuses by default, CSV with type & recall; alias: ls
+task-cli memory list -p Backlog # filter by project; also supports -s/--status, --done, -t, -n, -F
+task-cli memory view 2          # displays details and increments recall (aliases: show, get)
+task-cli memory update 2 [-p <proj|none>] [--priority <prio>] [-T <type>] [title] [description]
+task-cli memory edit 2          # open the .md in $EDITOR
+task-cli memory delete 2        # permanently delete record (aliases: del, rm, remove)
 ```
 
 ## Task descriptions (project memory)
@@ -99,8 +118,10 @@ row (`-n` suppresses it; `title` in `task list` and non-empty `description` in
 when there are zero rows.
 
 ```
-# task list columns:    id, project, status, title [, created_at]
-# project list columns: name [, description]
+# task list columns (csv):    id, project, status, title [, created_at]
+# memory list columns (csv):  id, project, type, status, recall, title [, created_at]
+# list columns (-F table):    ID  PROJECT  TYPE  STATUS  PRIORITY  RECALL  TITLE  [CREATED_AT]
+# project list columns:       name [, description]
 ```
 
 ```bash

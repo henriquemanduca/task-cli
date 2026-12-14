@@ -18,24 +18,27 @@ import (
 
 // fakePB is an in-memory PocketBase v0.23+ HTTP server for unit tests.
 type fakePB struct {
-	mu             sync.Mutex
-	token          string
-	allowSetup     bool
-	collections    map[string]collectionRecord
-	projects       map[string]projectRecord
-	tasks          map[string]taskRecord
-	nextRecID      int
-	seqConflictRem int // number of times POST /tasks returns a seq unique conflict
-	createdCols    []string
+	mu               sync.Mutex
+	token            string
+	allowSetup       bool
+	collections      map[string]collectionRecord
+	collectionSchema map[string]map[string]any
+	projects         map[string]projectRecord
+	tasks            map[string]taskRecord
+	nextRecID        int
+	seqConflictRem   int // number of times POST /tasks returns a seq unique conflict
+	createdCols      []string
+	patchTaskCalls   int
 }
 
 func newFakePB(token string, preCreateCollections bool) *fakePB {
 	f := &fakePB{
-		token:       token,
-		allowSetup:  true,
-		collections: make(map[string]collectionRecord),
-		projects:    make(map[string]projectRecord),
-		tasks:       make(map[string]taskRecord),
+		token:            token,
+		allowSetup:       true,
+		collections:      make(map[string]collectionRecord),
+		collectionSchema: make(map[string]map[string]any),
+		projects:         make(map[string]projectRecord),
+		tasks:            make(map[string]taskRecord),
 	}
 	if preCreateCollections {
 		f.collections[projectsCollection] = collectionRecord{ID: "pbc_projects", Name: projectsCollection}
@@ -73,6 +76,7 @@ func (f *fakePB) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		name, _ := body["name"].(string)
 		col := collectionRecord{ID: "pbc_" + name, Name: name}
 		f.collections[name] = col
+		f.collectionSchema[name] = body
 		f.createdCols = append(f.createdCols, name)
 		writeJSON(w, http.StatusOK, col)
 
@@ -232,8 +236,10 @@ func (f *fakePB) handleTasks(w http.ResponseWriter, r *http.Request) {
 			Seq         int64  `json:"seq"`
 			Title       string `json:"title"`
 			Description string `json:"description"`
+			Type        string `json:"type"`
 			Status      string `json:"status"`
 			Priority    string `json:"priority"`
+			Recall      int    `json:"recall"`
 			Project     string `json:"project"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
@@ -251,8 +257,10 @@ func (f *fakePB) handleTasks(w http.ResponseWriter, r *http.Request) {
 			Seq:         body.Seq,
 			Title:       body.Title,
 			Description: body.Description,
+			Type:        body.Type,
 			Status:      body.Status,
 			Priority:    body.Priority,
+			Recall:      body.Recall,
 			Project:     body.Project,
 			Created:     ts,
 			Updated:     ts,
@@ -270,6 +278,7 @@ func (f *fakePB) handleTaskByID(w http.ResponseWriter, r *http.Request, id strin
 	}
 	switch r.Method {
 	case http.MethodPatch:
+		f.patchTaskCalls++
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		if v, ok := body["title"].(string); ok {
@@ -278,11 +287,17 @@ func (f *fakePB) handleTaskByID(w http.ResponseWriter, r *http.Request, id strin
 		if v, ok := body["description"].(string); ok {
 			rec.Description = v
 		}
+		if v, ok := body["type"].(string); ok {
+			rec.Type = v
+		}
 		if v, ok := body["status"].(string); ok {
 			rec.Status = v
 		}
 		if v, ok := body["priority"].(string); ok {
 			rec.Priority = v
+		}
+		if v, ok := body["recall"].(float64); ok {
+			rec.Recall = int(v)
 		}
 		if v, ok := body["project"].(string); ok {
 			rec.Project = v
@@ -429,21 +444,21 @@ func TestTasksCRUDAndSeq(t *testing.T) {
 		t.Fatalf("AddProject: %v", err)
 	}
 
-	t1, err := s.Add("First task", "Details", "backend", store.PriorityHigh)
+	t1, err := s.Add("First task", "Details", "backend", store.PriorityHigh, store.TypeTask)
 	if err != nil {
 		t.Fatalf("Add t1: %v", err)
 	}
-	if t1.ID != 1 || t1.ProjectName != "Backend" || t1.Priority != store.PriorityHigh || t1.Status != store.StatusPending {
+	if t1.ID != 1 || t1.ProjectName != "Backend" || t1.Priority != store.PriorityHigh || t1.Status != store.StatusPending || t1.Type != store.TypeTask || t1.Recall != 0 {
 		t.Fatalf("unexpected t1: %+v", t1)
 	}
 
 	// Simulate a seq conflict on the first attempt to verify retry logic.
 	pb.seqConflictRem = 1
-	t2, err := s.Add("Root task", "", "", "")
+	t2, err := s.Add("Root task", "", "", "", "")
 	if err != nil {
 		t.Fatalf("Add t2 with retry: %v", err)
 	}
-	if t2.ID != 2 || t2.ProjectName != "" || t2.Priority != store.PriorityMedium {
+	if t2.ID != 2 || t2.ProjectName != "" || t2.Priority != store.PriorityMedium || t2.Type != store.TypeTask {
 		t.Fatalf("unexpected t2: %+v", t2)
 	}
 
@@ -460,11 +475,11 @@ func TestTasksCRUDAndSeq(t *testing.T) {
 	if _, err := s.SetStatus(1, store.StatusInProgress); err != nil {
 		t.Fatalf("SetStatus: %v", err)
 	}
-	inProg, err := s.List("in-progress", "")
+	inProg, err := s.List("in-progress", "", "")
 	if err != nil || len(inProg) != 1 || inProg[0].ID != 1 {
 		t.Fatalf("List in-progress: %+v, %v", inProg, err)
 	}
-	byProj, err := s.List("", "core")
+	byProj, err := s.List("", "core", "")
 	if err != nil || len(byProj) != 1 || byProj[0].ID != 1 {
 		t.Fatalf("List by project: %+v, %v", byProj, err)
 	}
@@ -497,8 +512,92 @@ func TestTasksCRUDAndSeq(t *testing.T) {
 	}
 
 	// Next task gets max(seq)+1 (2, since task 1 is the highest remaining).
-	t3, err := s.Add("Third task", "", "", store.PriorityLow)
+	t3, err := s.Add("Third task", "", "", store.PriorityLow, store.TypeTask)
 	if err != nil || t3.ID != 2 {
 		t.Fatalf("Add t3: %+v, %v", t3, err)
+	}
+}
+
+func TestMemoryTypeAndRecall(t *testing.T) {
+	pb := newFakePB("tok", false)
+	srv := httptest.NewServer(pb)
+	defer srv.Close()
+
+	s, _ := Open(srv.URL, "tok")
+
+	tk, err := s.Add("Normal task", "", "", store.PriorityMedium, store.TypeTask)
+	if err != nil {
+		t.Fatalf("Add task: %v", err)
+	}
+	mem, err := s.Add("Decision log", "ADR", "", store.PriorityHigh, store.TypeMemory)
+	if err != nil {
+		t.Fatalf("Add memory: %v", err)
+	}
+	if mem.Type != store.TypeMemory || mem.Recall != 0 {
+		t.Fatalf("unexpected memory: %+v", mem)
+	}
+
+	// Verify auto-setup schema includes type and recall fields.
+	tasksSchema := pb.collectionSchema[tasksCollection]
+	rawFields, _ := tasksSchema["fields"].([]any)
+	hasType, hasRecall := false, false
+	for _, f := range rawFields {
+		fm, _ := f.(map[string]any)
+		switch fm["name"] {
+		case "type":
+			hasType = true
+		case "recall":
+			hasRecall = true
+		}
+	}
+	if !hasType || !hasRecall {
+		t.Fatalf("expected type and recall fields in tasks schema: %#v", rawFields)
+	}
+
+	// Legacy record with empty type defaults to task.
+	pb.mu.Lock()
+	pb.tasks["tsk_legacy"] = taskRecord{
+		ID: "tsk_legacy", Seq: 99, Title: "Legacy", Status: "pending", Priority: "medium",
+	}
+	pb.mu.Unlock()
+
+	tasksOnly, err := s.List("", "", "task")
+	if err != nil || len(tasksOnly) != 2 {
+		t.Fatalf("List(task) should include normal + legacy: %+v, %v", tasksOnly, err)
+	}
+	memoriesOnly, err := s.List("", "", "memory")
+	if err != nil || len(memoriesOnly) != 1 || memoriesOnly[0].ID != mem.ID {
+		t.Fatalf("List(memory): %+v, %v", memoriesOnly, err)
+	}
+
+	// IncrementRecall on task does not send a PATCH.
+	patchesBefore := pb.patchTaskCalls
+	gotTask, err := s.IncrementRecall(tk.ID)
+	if err != nil || gotTask.Recall != 0 || pb.patchTaskCalls != patchesBefore {
+		t.Fatalf("IncrementRecall(task): got=%+v err=%v patches=%d->%d", gotTask, err, patchesBefore, pb.patchTaskCalls)
+	}
+
+	// IncrementRecall on memory increments via PATCH.
+	gotMem, err := s.IncrementRecall(mem.ID)
+	if err != nil || gotMem.Recall != 1 {
+		t.Fatalf("IncrementRecall(memory) #1: got=%+v err=%v", gotMem, err)
+	}
+	gotMem, err = s.IncrementRecall(mem.ID)
+	if err != nil || gotMem.Recall != 2 {
+		t.Fatalf("IncrementRecall(memory) #2: got=%+v err=%v", gotMem, err)
+	}
+
+	// Converting memory -> task preserves recall and stops incrementing.
+	upd, err := s.UpdateTask(mem.ID, func(tk *store.Task) error {
+		tk.Type = store.TypeTask
+		return nil
+	})
+	if err != nil || upd.Type != store.TypeTask || upd.Recall != 2 {
+		t.Fatalf("UpdateTask convert to task: %+v, %v", upd, err)
+	}
+	patchesBefore = pb.patchTaskCalls
+	gotConverted, err := s.IncrementRecall(mem.ID)
+	if err != nil || gotConverted.Recall != 2 || pb.patchTaskCalls != patchesBefore {
+		t.Fatalf("IncrementRecall after convert: %+v, err=%v", gotConverted, err)
 	}
 }

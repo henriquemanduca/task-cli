@@ -27,11 +27,11 @@ func TestTaskFileFormat(t *testing.T) {
 	if _, err := s.AddProject("Task CLI", "Projeto"); err != nil {
 		t.Fatal(err)
 	}
-	task, err := s.Add("Ajustar filtro de listagem", "Corpo **md**", "task cli", PriorityHigh)
+	task, err := s.Add("Ajustar filtro de listagem", "Corpo **md**", "task cli", PriorityHigh, TypeTask)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if task.ID != 1 || task.ProjectName != "Task CLI" {
+	if task.ID != 1 || task.ProjectName != "Task CLI" || task.Type != TypeTask || task.Recall != 0 {
 		t.Fatalf("unexpected task: %+v", task)
 	}
 
@@ -40,6 +40,7 @@ func TestTaskFileFormat(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `---
+type: task
 status: pending
 priority: high
 created: 2026-11-25T10:00:00Z
@@ -81,11 +82,11 @@ func TestHandWrittenTaskFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if task.Title != "Hand made" || task.Description != "Some notes" || task.Status != StatusInProgress || task.Priority != PriorityMedium || task.ProjectName != "WORK" {
+	if task.Title != "Hand made" || task.Description != "Some notes" || task.Status != StatusInProgress || task.Priority != PriorityMedium || task.ProjectName != "WORK" || task.Type != TypeTask || task.Recall != 0 {
 		t.Fatalf("unexpected parsed task: %+v", task)
 	}
 
-	if next, _ := s.Add("Next", "", "", ""); next.ID != 43 {
+	if next, _ := s.Add("Next", "", "", "", ""); next.ID != 43 {
 		t.Errorf("expected next ID 43, got %d", next.ID)
 	}
 
@@ -125,7 +126,7 @@ func TestBrokenAndDuplicateFiles(t *testing.T) {
 
 func TestStatusAndDelete(t *testing.T) {
 	s := newStore(t)
-	task, _ := s.Add("T", "", "", "")
+	task, _ := s.Add("T", "", "", "", "")
 
 	if _, err := s.SetStatus(task.ID, StatusDone); err != nil {
 		t.Fatal(err)
@@ -139,7 +140,7 @@ func TestStatusAndDelete(t *testing.T) {
 	if _, err := s.AddProject("P", ""); err != nil {
 		t.Fatal(err)
 	}
-	other, _ := s.Add("Other", "", "P", "")
+	other, _ := s.Add("Other", "", "P", "", "")
 	if err := s.Delete(other.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -153,13 +154,13 @@ func TestStatusAndDelete(t *testing.T) {
 		t.Errorf("expected not found deleting twice, got %v", err)
 	}
 	// Stored next_id prevents reusing the deleted ID.
-	if next, _ := s.Add("Next", "", "", ""); next.ID != 3 {
+	if next, _ := s.Add("Next", "", "", "", ""); next.ID != 3 {
 		t.Errorf("expected ID 3 (deleted ID 2 reserved by next_id), got %d", next.ID)
 	}
 	if _, err := s.GetTask(other.ID); !errors.Is(err, ErrTaskNotFound) {
 		t.Errorf("expected deleted task not found, got %v", err)
 	}
-	tasks, _ := s.List("", "")
+	tasks, _ := s.List("", "", "")
 	if len(tasks) != 2 || tasks[0].ID != task.ID || tasks[1].ID != 3 {
 		t.Errorf("expected task 1 and task 3 listed, got %+v", tasks)
 	}
@@ -184,8 +185,8 @@ func TestSettingsNextID(t *testing.T) {
 	settingsPath := filepath.Join(s.Root, SettingsFile)
 
 	// First task creates the settings file.
-	a, _ := s.Add("A", "", "", "")
-	b, _ := s.Add("B", "", "", "")
+	a, _ := s.Add("A", "", "", "", "")
+	b, _ := s.Add("B", "", "", "", "")
 	if a.ID != 1 || b.ID != 2 {
 		t.Fatalf("unexpected IDs %d, %d", a.ID, b.ID)
 	}
@@ -198,20 +199,20 @@ func TestSettingsNextID(t *testing.T) {
 	if err := os.Remove(b.Path); err != nil {
 		t.Fatal(err)
 	}
-	if c, _ := s.Add("C", "", "", ""); c.ID != 3 {
+	if c, _ := s.Add("C", "", "", "", ""); c.ID != 3 {
 		t.Errorf("expected ID 3 (no reuse), got %d", c.ID)
 	}
 
 	// Stale counter (file copied in by hand): the scan wins.
 	_ = os.WriteFile(filepath.Join(s.Root, "0010-x.md"), []byte("# X\n"), 0o644)
-	if d, _ := s.Add("D", "", "", ""); d.ID != 11 {
+	if d, _ := s.Add("D", "", "", "", ""); d.ID != 11 {
 		t.Errorf("expected ID 11 from scan, got %d", d.ID)
 	}
 
 	// Comments and unknown keys survive; counter set by hand is honored.
 	custom := "# my vault\nfuture_option: true # keep me\nnext_id: 100\n"
 	_ = os.WriteFile(settingsPath, []byte(custom), 0o644)
-	if e, _ := s.Add("E", "", "", ""); e.ID != 100 {
+	if e, _ := s.Add("E", "", "", "", ""); e.ID != 100 {
 		t.Errorf("expected ID 100 from settings, got %d", e.ID)
 	}
 	data, _ = os.ReadFile(settingsPath)
@@ -227,7 +228,112 @@ func TestSettingsNextID(t *testing.T) {
 	}
 
 	_ = os.WriteFile(settingsPath, []byte("- not\n- a map\n"), 0o644)
-	if _, err := s.Add("F", "", "", ""); err == nil || !strings.Contains(err.Error(), SettingsFile) {
+	if _, err := s.Add("F", "", "", "", ""); err == nil || !strings.Contains(err.Error(), SettingsFile) {
 		t.Errorf("expected settings parse error, got %v", err)
+	}
+}
+
+func TestMemoryTypeAndRecall(t *testing.T) {
+	s := newStore(t)
+	createdAt := time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)
+
+	tk, err := s.Add("Regular task", "body", "", PriorityMedium, TypeTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem, err := s.Add("Project memory", "decision details", "", PriorityMedium, TypeMemory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mem.Type != TypeMemory || mem.Recall != 0 {
+		t.Fatalf("unexpected memory: %+v", mem)
+	}
+
+	rawMem, err := os.ReadFile(mem.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawMem), "type: memory\n") || !strings.Contains(string(rawMem), "recall: 0\n") {
+		t.Errorf("expected type: memory and recall: 0 in file:\n%s", rawMem)
+	}
+
+	// Advance clock to confirm IncrementRecall preserves UpdatedAt.
+	later := createdAt.Add(2 * time.Hour)
+	now = func() time.Time { return later }
+
+	// IncrementRecall on task does not increment recall.
+	gotTask, err := s.IncrementRecall(tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotTask.Recall != 0 || !gotTask.UpdatedAt.Equal(createdAt) {
+		t.Errorf("expected task recall unchanged, got %+v", gotTask)
+	}
+
+	// IncrementRecall on memory increments recall and keeps UpdatedAt intact.
+	gotMem, err := s.IncrementRecall(mem.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotMem.Recall != 1 || !gotMem.UpdatedAt.Equal(createdAt) {
+		t.Errorf("expected recall=1 and UpdatedAt=%v, got recall=%d UpdatedAt=%v", createdAt, gotMem.Recall, gotMem.UpdatedAt)
+	}
+	gotMem, err = s.IncrementRecall(mem.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotMem.Recall != 2 || !gotMem.UpdatedAt.Equal(createdAt) {
+		t.Errorf("expected recall=2 and UpdatedAt=%v, got recall=%d UpdatedAt=%v", createdAt, gotMem.Recall, gotMem.UpdatedAt)
+	}
+
+	// List filtering by type.
+	onlyTasks, err := s.List("", "", "task")
+	if err != nil || len(onlyTasks) != 1 || onlyTasks[0].ID != tk.ID {
+		t.Fatalf("List(task): %+v, %v", onlyTasks, err)
+	}
+	onlyMemories, err := s.List("", "", "memory")
+	if err != nil || len(onlyMemories) != 1 || onlyMemories[0].ID != mem.ID || onlyMemories[0].Recall != 2 {
+		t.Fatalf("List(memory): %+v, %v", onlyMemories, err)
+	}
+	all, err := s.List("", "", "")
+	if err != nil || len(all) != 2 {
+		t.Fatalf("List(all): %+v, %v", all, err)
+	}
+	if _, err := s.List("", "", "invalid"); !errors.Is(err, ErrInvalidType) {
+		t.Errorf("expected ErrInvalidType, got %v", err)
+	}
+
+	// Converting memory -> task preserves recall but stops incrementing it.
+	converted, err := s.UpdateTask(mem.ID, func(t *Task) error {
+		t.Type = TypeTask
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if converted.Type != TypeTask || converted.Recall != 2 || !converted.UpdatedAt.Equal(later) {
+		t.Fatalf("unexpected converted task: %+v", converted)
+	}
+	afterConvertView, err := s.IncrementRecall(mem.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterConvertView.Recall != 2 {
+		t.Errorf("expected recall to stay 2 while type=task, got %d", afterConvertView.Recall)
+	}
+
+	// Converting back to memory resumes incrementing from preserved recall.
+	if _, err := s.UpdateTask(mem.ID, func(t *Task) error {
+		t.Type = TypeMemory
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := s.IncrementRecall(mem.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed.Recall != 3 {
+		t.Errorf("expected recall to resume at 3, got %d", resumed.Recall)
 	}
 }

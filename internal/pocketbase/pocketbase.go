@@ -98,8 +98,10 @@ type taskRecord struct {
 	Seq         int64  `json:"seq"`
 	Title       string `json:"title"`
 	Description string `json:"description"`
+	Type        string `json:"type"`
 	Status      string `json:"status"`
 	Priority    string `json:"priority"`
+	Recall      int    `json:"recall"`
 	Project     string `json:"project"`
 	Created     string `json:"created"`
 	Updated     string `json:"updated"`
@@ -256,6 +258,16 @@ func (s *Store) ensureTasksCollection(projectsCollectionID string) error {
 			{"name": "title", "type": "text", "required": true},
 			{"name": "description", "type": "text"},
 			{
+				"name":      "type",
+				"type":      "select",
+				"required":  true,
+				"maxSelect": 1,
+				"values": []string{
+					string(store.TypeTask),
+					string(store.TypeMemory),
+				},
+			},
+			{
 				"name":      "status",
 				"type":      "select",
 				"required":  true,
@@ -278,6 +290,7 @@ func (s *Store) ensureTasksCollection(projectsCollectionID string) error {
 					string(store.PriorityUrgent),
 				},
 			},
+			{"name": "recall", "type": "number", "onlyInt": true, "min": 0},
 			{
 				"name":          "project",
 				"type":          "relation",
@@ -485,14 +498,23 @@ func (s *Store) findTaskRecord(seq int64) (*taskRecord, error) {
 }
 
 func taskFromRecord(r taskRecord) *store.Task {
+	recall := r.Recall
+	if recall < 0 {
+		recall = 0
+	}
 	t := &store.Task{
 		ID:          r.Seq,
 		Title:       strings.TrimSpace(r.Title),
 		Description: strings.TrimSpace(r.Description),
+		Type:        store.TypeTask,
 		Status:      store.StatusPending,
 		Priority:    store.PriorityMedium,
+		Recall:      recall,
 		CreatedAt:   parsePBTime(r.Created),
 		UpdatedAt:   parsePBTime(r.Updated),
+	}
+	if tt, ok := store.ParseTaskType(r.Type); ok {
+		t.Type = tt
 	}
 	if st, ok := store.ParseStatus(r.Status); ok {
 		t.Status = st
@@ -506,13 +528,20 @@ func taskFromRecord(r taskRecord) *store.Task {
 	return t
 }
 
-// Add creates a new pending task with an auto-incremented seq number.
-func (s *Store) Add(title, description, projectName string, priority store.Priority) (*store.Task, error) {
+// Add creates a new pending task or memory record with an auto-incremented seq number.
+func (s *Store) Add(title, description, projectName string, priority store.Priority, taskType store.TaskType) (*store.Task, error) {
 	if priority == "" {
 		priority = store.PriorityMedium
 	}
 	if _, ok := store.ParsePriority(string(priority)); !ok {
 		return nil, fmt.Errorf("%w: %q", store.ErrInvalidPriority, priority)
+	}
+	if taskType == "" {
+		taskType = store.TypeTask
+	}
+	parsedType, ok := store.ParseTaskType(string(taskType))
+	if !ok {
+		return nil, fmt.Errorf("%w: %q", store.ErrInvalidType, taskType)
 	}
 
 	var projectID string
@@ -536,8 +565,10 @@ func (s *Store) Add(title, description, projectName string, priority store.Prior
 			"seq":         seq,
 			"title":       strings.TrimSpace(title),
 			"description": strings.TrimSpace(description),
+			"type":        string(parsedType),
 			"status":      string(store.StatusPending),
 			"priority":    string(priority),
+			"recall":      0,
 			"project":     projectID,
 		}
 		q := url.Values{"expand": {"project"}}
@@ -569,14 +600,43 @@ func (s *Store) GetTask(id int64) (*store.Task, error) {
 	return taskFromRecord(*rec), nil
 }
 
-// List returns tasks filtered by status and project name (both optional),
+// IncrementRecall increments the recall counter for a memory record in PocketBase.
+// For non-memory tasks, it returns the task unchanged without sending a PATCH request.
+func (s *Store) IncrementRecall(id int64) (*store.Task, error) {
+	rec, err := s.findTaskRecord(id)
+	if err != nil {
+		return nil, err
+	}
+	t := taskFromRecord(*rec)
+	if t.Type != store.TypeMemory {
+		return t, nil
+	}
+	payload := map[string]any{
+		"recall": t.Recall + 1,
+	}
+	q := url.Values{"expand": {"project"}}
+	var updated taskRecord
+	if err := s.doRecord(http.MethodPatch, "/api/collections/"+tasksCollection+"/records/"+rec.ID, q, payload, &updated); err != nil {
+		return nil, err
+	}
+	return taskFromRecord(updated), nil
+}
+
+// List returns tasks filtered by status, project name, and type (all optional),
 // ordered by project name (case-insensitive) then ID.
-func (s *Store) List(statusFilter, projectFilter string) ([]store.Task, error) {
+func (s *Store) List(statusFilter, projectFilter, typeFilter string) ([]store.Task, error) {
 	var status store.Status
 	if statusFilter != "" {
 		var ok bool
 		if status, ok = store.ParseStatus(statusFilter); !ok {
 			return nil, fmt.Errorf("%w: %q", store.ErrInvalidStatus, statusFilter)
+		}
+	}
+	var taskType store.TaskType
+	if typeFilter != "" {
+		var ok bool
+		if taskType, ok = store.ParseTaskType(typeFilter); !ok {
+			return nil, fmt.Errorf("%w: %q", store.ErrInvalidType, typeFilter)
 		}
 	}
 
@@ -598,6 +658,9 @@ func (s *Store) List(statusFilter, projectFilter string) ([]store.Task, error) {
 		for _, r := range resp.Items {
 			t := taskFromRecord(r)
 			if projectFilter != "" && !strings.EqualFold(t.ProjectName, projectFilter) {
+				continue
+			}
+			if taskType != "" && t.Type != taskType {
 				continue
 			}
 			tasks = append(tasks, *t)
@@ -633,6 +696,17 @@ func (s *Store) UpdateTask(id int64, fn func(t *store.Task) error) (*store.Task,
 	if _, ok := store.ParseStatus(string(t.Status)); !ok {
 		return nil, fmt.Errorf("%w: %q", store.ErrInvalidStatus, t.Status)
 	}
+	if t.Type == "" {
+		t.Type = store.TypeTask
+	}
+	parsedType, ok := store.ParseTaskType(string(t.Type))
+	if !ok {
+		return nil, fmt.Errorf("%w: %q", store.ErrInvalidType, t.Type)
+	}
+	t.Type = parsedType
+	if t.Recall < 0 {
+		return nil, fmt.Errorf("%w: %d", store.ErrInvalidRecall, t.Recall)
+	}
 
 	var projectID string
 	var canonicalProject string
@@ -648,8 +722,10 @@ func (s *Store) UpdateTask(id int64, fn func(t *store.Task) error) (*store.Task,
 	payload := map[string]any{
 		"title":       strings.TrimSpace(t.Title),
 		"description": strings.TrimSpace(t.Description),
+		"type":        string(t.Type),
 		"status":      string(t.Status),
 		"priority":    string(t.Priority),
+		"recall":      t.Recall,
 		"project":     projectID,
 	}
 	q := url.Values{"expand": {"project"}}

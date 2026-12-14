@@ -11,8 +11,10 @@ import (
 )
 
 type taskFrontmatter struct {
+	Type     TaskType       `yaml:"type"`
 	Status   Status         `yaml:"status"`
 	Priority Priority       `yaml:"priority"`
+	Recall   *int           `yaml:"recall,omitempty"`
 	Created  time.Time      `yaml:"created"`
 	Updated  time.Time      `yaml:"updated"`
 	Extra    map[string]any `yaml:",inline"`
@@ -22,9 +24,20 @@ var frontmatterDelim = []byte("---")
 
 // RenderTaskMarkdown serializes a Task to YAML frontmatter + "# Title" + body.
 func RenderTaskMarkdown(t *Task) ([]byte, error) {
+	taskType := t.Type
+	if taskType == "" {
+		taskType = TypeTask
+	}
+	var recall *int
+	if taskType == TypeMemory || t.Recall > 0 {
+		r := t.Recall
+		recall = &r
+	}
 	meta := taskFrontmatter{
+		Type:     taskType,
 		Status:   t.Status,
 		Priority: t.Priority,
+		Recall:   recall,
 		Created:  t.CreatedAt,
 		Updated:  t.UpdatedAt,
 		Extra:    t.Extra,
@@ -37,7 +50,7 @@ func RenderTaskMarkdown(t *Task) ([]byte, error) {
 }
 
 // ParseTaskMarkdown parses YAML frontmatter + "# Title" + body into a Task.
-// It validates status and priority when present in frontmatter.
+// It validates type, status, priority, and recall when present in frontmatter.
 func ParseTaskMarkdown(data []byte) (*Task, error) {
 	var meta taskFrontmatter
 	body, err := splitFrontmatter(data, &meta)
@@ -49,11 +62,20 @@ func ParseTaskMarkdown(data []byte) (*Task, error) {
 	t := &Task{
 		Title:       title,
 		Description: desc,
+		Type:        TypeTask,
 		Status:      StatusPending,
 		Priority:    PriorityMedium,
+		Recall:      0,
 		CreatedAt:   meta.Created,
 		UpdatedAt:   meta.Updated,
 		Extra:       meta.Extra,
+	}
+	if strings.TrimSpace(string(meta.Type)) != "" {
+		tt, ok := ParseTaskType(string(meta.Type))
+		if !ok {
+			return nil, fmt.Errorf("%w: %q", ErrInvalidType, meta.Type)
+		}
+		t.Type = tt
 	}
 	if strings.TrimSpace(string(meta.Status)) != "" {
 		st, ok := ParseStatus(string(meta.Status))
@@ -68,6 +90,12 @@ func ParseTaskMarkdown(data []byte) (*Task, error) {
 			return nil, fmt.Errorf("%w: %q", ErrInvalidPriority, meta.Priority)
 		}
 		t.Priority = pr
+	}
+	if meta.Recall != nil {
+		if *meta.Recall < 0 {
+			return nil, fmt.Errorf("%w: %d", ErrInvalidRecall, *meta.Recall)
+		}
+		t.Recall = *meta.Recall
 	}
 	return t, nil
 }

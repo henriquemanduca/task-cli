@@ -333,7 +333,7 @@ func TestRouter_DefaultRootAndCmdExecute(t *testing.T) {
 
 	// Verify top-level commands in Root
 	expectedCmds := []string{
-		"project", "task",
+		"project", "task", "memory",
 	}
 
 	for _, name := range expectedCmds {
@@ -348,6 +348,8 @@ func TestRouter_DefaultRootAndCmdExecute(t *testing.T) {
 		"proj": "project",
 		"t":    "task",
 		"tsk":  "task",
+		"mem":  "memory",
+		"m":    "memory",
 	}
 
 	for alias, canonical := range expectedAliases {
@@ -409,6 +411,17 @@ func TestRouter_DefaultRootAndCmdExecute(t *testing.T) {
 
 	if taskNode.FindSubcommand("doc") != nil {
 		t.Errorf("expected attachments ('task doc') to be removed")
+	}
+
+	// Verify memory subcommands and aliases
+	memoryNode := Root.FindSubcommand("memory")
+	if memoryNode == nil {
+		t.Fatal("expected 'memory' command in Root")
+	}
+	for _, sub := range []string{"add", "create", "new", "list", "ls", "view", "show", "get", "update", "mod", "edit", "delete", "del", "rm", "remove"} {
+		if memoryNode.FindSubcommand(sub) == nil {
+			t.Errorf("expected subcommand/alias %q under 'memory'", sub)
+		}
 	}
 
 	// Test Execute with unknown command
@@ -532,5 +545,41 @@ func TestRouter_TaskDomainTree(t *testing.T) {
 		if handled, _ := Execute(Root, ctx, legacy, nil); handled {
 			t.Errorf("expected legacy flat command %q to be unhandled", legacy)
 		}
+	}
+}
+
+func TestRouter_MemoryDomainTree(t *testing.T) {
+	ctx := setupTestContext(t)
+
+	if err := Root.Execute(ctx, []string{"memory", "add", "Router Memory", "Details"}); err != nil {
+		t.Fatalf("memory add: %v", err)
+	}
+
+	out, err := captureStdout(func() error {
+		return Root.Execute(ctx, []string{"m", "ls"})
+	})
+	if err != nil {
+		t.Fatalf("m ls: %v", err)
+	}
+	if !strings.Contains(out, "id,project,type,status,recall,title\n") || !strings.Contains(out, "1,-,memory,pending,0,\"Router Memory\"") {
+		t.Fatalf("unexpected m ls output:\n%s", out)
+	}
+
+	out, err = captureStdout(func() error {
+		return Root.Execute(ctx, []string{"mem", "show", "1"})
+	})
+	if err != nil {
+		t.Fatalf("mem show 1: %v", err)
+	}
+	if !strings.Contains(out, "Type: memory") || !strings.Contains(out, "Recall: 1") {
+		t.Fatalf("unexpected mem show output:\n%s", out)
+	}
+
+	if err := Root.Execute(ctx, []string{"memory", "update", "1", "Updated Memory"}); err != nil {
+		t.Fatalf("memory update: %v", err)
+	}
+
+	if err := Root.Execute(ctx, []string{"memory", "delete", "1"}); err != nil {
+		t.Fatalf("memory delete: %v", err)
 	}
 }

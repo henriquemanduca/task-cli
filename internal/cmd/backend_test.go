@@ -118,11 +118,13 @@ func TestTaskEditRemoteStore(t *testing.T) {
 		t.Fatalf("no changes: out=%q err=%v", out, err)
 	}
 
-	// Edit title, priority, and description via temp Markdown file.
+	// Edit type, title, priority, recall, and description via temp Markdown file.
 	fakeEditor(t, `cat > "$1" <<'EOF'
 ---
+type: memory
 status: in-progress
 priority: urgent
+recall: 3
 ---
 # Updated Title
 
@@ -133,6 +135,7 @@ EOF`)
 		t.Fatalf("edit: out=%q err=%v", out, err)
 	}
 	if ms.task.Title != "Updated Title" || ms.task.Description != "New description line" ||
+		ms.task.Type != store.TypeMemory || ms.task.Recall != 3 ||
 		ms.task.Status != store.StatusInProgress || ms.task.Priority != store.PriorityUrgent {
 		t.Fatalf("unexpected updated task: %+v", ms.task)
 	}

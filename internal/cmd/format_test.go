@@ -51,8 +51,8 @@ func TestTaskListTableFormat(t *testing.T) {
 		t.Fatalf("unexpected error with -F table: %v", err)
 	}
 
-	if !strings.Contains(out, "ID") || !strings.Contains(out, "PROJECT") || !strings.Contains(out, "PRIORITY") || !strings.Contains(out, "TITLE") {
-		t.Errorf("expected uppercase table headers including PRIORITY in output, got:\n%s", out)
+	if !strings.Contains(out, "ID") || !strings.Contains(out, "PROJECT") || !strings.Contains(out, "TYPE") || !strings.Contains(out, "PRIORITY") || !strings.Contains(out, "RECALL") || !strings.Contains(out, "TITLE") {
+		t.Errorf("expected uppercase table headers including TYPE, PRIORITY, RECALL in output, got:\n%s", out)
 	}
 	if !strings.Contains(out, "First Task") || !strings.Contains(out, "Second Task") {
 		t.Errorf("expected task titles in table output, got:\n%s", out)
@@ -102,6 +102,28 @@ func TestTaskListTableFormat(t *testing.T) {
 	}
 	if len(records) != 4 || records[1][3] != `Title, with "quotes"` {
 		t.Errorf("unexpected parsed CSV records: %#v", records)
+	}
+
+	// 5. Table format shows type and recall (- for task, number for memory).
+	_ = MemoryAdd(ctx, []string{"-p", "PROJ", "Memory item"})
+	_, _ = captureStdout(func() error { return TaskView(ctx, []string{"4"}) })
+	outAllTable, err := captureStdout(func() error {
+		return TaskList(ctx, []string{"-T", "all", "-F", "table"})
+	})
+	if err != nil {
+		t.Fatalf("unexpected error with -T all -F table: %v", err)
+	}
+	if !strings.Contains(outAllTable, "memory") || !strings.Contains(outAllTable, "Memory item") {
+		t.Errorf("expected memory row in table output, got:\n%s", outAllTable)
+	}
+	outMemTable, err := captureStdout(func() error {
+		return MemoryList(ctx, []string{"-F", "table"})
+	})
+	if err != nil {
+		t.Fatalf("unexpected error with MemoryList -F table: %v", err)
+	}
+	if !strings.Contains(outMemTable, "TYPE") || !strings.Contains(outMemTable, "RECALL") || !strings.Contains(outMemTable, "0004") || !strings.Contains(outMemTable, "1") {
+		t.Errorf("expected memory table output with recall=1, got:\n%s", outMemTable)
 	}
 }
 
