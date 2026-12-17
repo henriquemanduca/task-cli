@@ -18,7 +18,7 @@ Single-binary Go CLI for task management backed by a **Markdown vault** (folders
 ## Architecture
 
 - `main.go` — global `--version` flag, usage text (`printUsage`), dispatch.
-- `internal/config/config.go` — loads `config.yaml` (`$TASK_CLI_CONFIG` or `os.UserConfigDir()/task-cli/config.yaml`); supports `backend` (`vault` default | `pocketbase`), `vault` (default `~/.task-cli-vault`, with `~`/`$VAR` expansion), and `pocketbase` (`url`, `token`), plus env overrides (`TASK_CLI_BACKEND`, `TASK_CLI_PB_URL`, `TASK_CLI_PB_TOKEN`); unknown keys are errors.
+- `internal/config/config.go` — loads `config.yaml` (`$TASK_CLI_CONFIG` or `os.UserConfigDir()/task-cli/config.yaml`); supports `backend` (`vault` default | `pocketbase`), `vault` (default `~/.task-cli-vault`, with `~`/`$VAR` expansion), and `pocketbase` (`url`, `token`, `description_max` default `50000`), plus env overrides (`TASK_CLI_BACKEND`, `TASK_CLI_PB_URL`, `TASK_CLI_PB_TOKEN`, `TASK_CLI_PB_DESCRIPTION_MAX`); unknown keys are errors.
 - `internal/store/` — domain types (`Task`, `Project`, `Status`, `Priority`), sentinel errors, Markdown render/parse helpers, and the `Store` interface implemented by all backends.
 - `internal/vault/vault.go` — local Markdown vault implementation of `store.Store`: projects, tasks, frontmatter parsing/writing, IDs, slugs, atomic writes.
 - `internal/pocketbase/pocketbase.go` — PocketBase v0.23+ REST API implementation of `store.Store` (stdlib `net/http`, Bearer token auth, lazy collection auto-setup for `projects`/`tasks`, unique integer `seq` field with retry on conflict).
@@ -29,7 +29,7 @@ Single-binary Go CLI for task management backed by a **Markdown vault** (folders
 ## Vault format
 
 - Layout: `<vault>/[<project>/]<id>-<slug>.md`; tasks without project live in the vault root. Only one folder level is scanned.
-- Projects have no code/ID: **project name = folder name** (any folder in the vault root not starting with `.`; spaces/accents allowed; `/`, `\` and control chars rejected by `validateName`). Names are matched case-insensitively. `project add` creates `<project>/.project.yaml` holding only an optional `description` (written via `yaml.Node`, so comments/unknown keys survive; empty description removes the key). `project update --name` renames the folder (tasks move with it).
+- **Project name = folder name** (any folder in the vault root not starting with `.`; spaces/accents allowed; `/`, `\` and control chars rejected by `validateName`), and each project has a unique 5-letter **code** (`[A-Z]{5}`, validated by `store.ParseProjectCode` and saved uppercase). Projects are matched case-insensitively by name or code. `project add <code> <name> [desc]` creates `<project>/.project.yaml` holding `code` and an optional `description` (written via `yaml.Node`, so comments/unknown keys survive; empty description removes the key). `project update --name` renames the folder (tasks move with it); `--code` (`-c`) updates the code.
 - Task file: YAML frontmatter (`status`, `priority`, `created`, `updated`), then `# Title`, then the description. Unknown frontmatter keys are preserved on rewrite (`taskMeta.Extra`).
 - IDs are global: next ID = `max(next_id, highest ID in file names + 1)`. Two files with the same ID make lookups of that ID fail with a "duplicate task ID" error.
 - YAML side files (`.task-cli.yaml`, `.project.yaml`) go through `internal/vault/yamlfile.go` (`decodeYAMLFile`, `editYAMLFile`).
@@ -41,12 +41,12 @@ Single-binary Go CLI for task management backed by a **Markdown vault** (folders
 
 - Global `-F/--format` is transversal and can appear anywhere. `--vault <dir>` (hidden) and `TASK_CLI_VAULT` override the configured vault; always use a temp vault when manually exercising commands.
 - Each command parses its own `flag.FlagSet`. `splitFlagsAndPosArgs` lets flags appear before or after positionals, but every value-taking flag must be listed in that command's `valueFlags` map or its value becomes a positional argument.
-- `-p/--proj/--project` always takes a project **name** (`add`, `update`, `list`). `update -p none` moves the task back to the vault root.
+- `-p/--proj/--project` accepts a project **name or code** (`add`, `update`, `list`). `update -p none` moves the task back to the vault root.
 - Statuses are `pending`, `in-progress`, `done` (there is no aborted/cancelled status — cancelled tasks are deleted); priorities are `low`, `medium`, `high`, `urgent`. `list` defaults to pending; `-a/--all/all` shows all statuses.
 - `delete` is a permanent hard delete: it removes the task's `.md` file from the vault (or sends `DELETE` to PocketBase). In the vault, `.task-cli.yaml`'s `next_id` keeps IDs from being reused.
 - `task edit` opens the task's `.md` file itself in `$EDITOR`/`$VISUAL` (default `nano`), then re-saves it through the vault (validates it, bumps `updated`, renames on title change).
 - There are no flat top-level aliases (`add`, `done`, `lp`…); only hierarchical routes and their per-node aliases.
-- CSV list commands print no header at all when there are zero rows. Task list rows use `cleanOneLine` for title; keep newline/tab stripping when adding fields, and update the header when adding a column. CSV `task list` omits `priority` and uses unpadded IDs (with `title` always quoted), `project list -d` always quotes non-empty `description` values (`-` stays unquoted), while `-F table` keeps `PRIORITY` and 4-digit zero-padded IDs.
+- CSV list commands print no header at all when there are zero rows. Task list rows use `cleanOneLine` for title; keep newline/tab stripping when adding fields, and update the header when adding a column. CSV `task list` omits `priority` and uses unpadded IDs (with `title` always quoted), `project list` outputs `code,name` (with `-d` adding `description`, quoting non-empty descriptions while `-` stays unquoted), while `-F table` keeps `PRIORITY` and 4-digit zero-padded IDs.
 
 ## Tests
 

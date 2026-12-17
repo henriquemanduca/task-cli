@@ -24,7 +24,7 @@ func newStore(t *testing.T) *Store {
 
 func TestTaskFileFormat(t *testing.T) {
 	s := newStore(t)
-	if _, err := s.AddProject("Task CLI", "Projeto"); err != nil {
+	if _, err := s.AddProject("tskcl", "Task CLI", "Projeto"); err != nil {
 		t.Fatal(err)
 	}
 	task, err := s.Add("Ajustar filtro de listagem", "Corpo **md**", "task cli", PriorityHigh, TypeTask)
@@ -58,7 +58,7 @@ Corpo **md**
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(proj) != "# task-cli project settings\ndescription: Projeto\n" {
+	if string(proj) != "# task-cli project settings\ncode: TSKCL\ndescription: Projeto\n" {
 		t.Errorf("unexpected project file:\n%s", proj)
 	}
 }
@@ -137,7 +137,7 @@ func TestStatusAndDelete(t *testing.T) {
 		}
 	}
 
-	if _, err := s.AddProject("P", ""); err != nil {
+	if _, err := s.AddProject("PROJP", "P", ""); err != nil {
 		t.Fatal(err)
 	}
 	other, _ := s.Add("Other", "", "P", "", "")
@@ -335,5 +335,65 @@ func TestMemoryTypeAndRecall(t *testing.T) {
 	}
 	if resumed.Recall != 3 {
 		t.Errorf("expected recall to resume at 3, got %d", resumed.Recall)
+	}
+}
+
+func TestProjectCodeValidationAndLookup(t *testing.T) {
+	s := newStore(t)
+
+	for _, bad := range []string{"", "abcd", "abcdef", "abc12", "ab-cd", "ab_cd", "ábcde"} {
+		if _, err := s.AddProject(bad, "Valid", ""); !errors.Is(err, ErrInvalidProjectCode) {
+			t.Errorf("expected ErrInvalidProjectCode for %q, got %v", bad, err)
+		}
+	}
+
+	p, err := s.AddProject("myprj", "My Project", "Desc")
+	if err != nil {
+		t.Fatalf("AddProject: %v", err)
+	}
+	if p.Code != "MYPRJ" || p.Name != "My Project" {
+		t.Fatalf("unexpected project: %+v", p)
+	}
+
+	// Duplicate code (case-insensitive) rejected.
+	if _, err := s.AddProject("MYPRJ", "Other Project", ""); !errors.Is(err, ErrProjectCodeExists) {
+		t.Fatalf("expected ErrProjectCodeExists, got %v", err)
+	}
+
+	// Lookup by code (case-insensitive).
+	got, err := s.GetProject("myprj")
+	if err != nil || got.Name != "My Project" || got.Code != "MYPRJ" {
+		t.Fatalf("GetProject by code: %+v (%v)", got, err)
+	}
+
+	// Task add and list work with project code.
+	tk, err := s.Add("Task via code", "", "myprj", PriorityMedium, TypeTask)
+	if err != nil || tk.ProjectName != "My Project" {
+		t.Fatalf("Add task by code: %+v (%v)", tk, err)
+	}
+	listed, err := s.List("", "MYPRJ", "")
+	if err != nil || len(listed) != 1 || listed[0].ID != tk.ID {
+		t.Fatalf("List tasks by code: %+v (%v)", listed, err)
+	}
+
+	// SetProjectCode updates code and validates uniqueness.
+	if _, err := s.AddProject("OTHER", "Other", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetProjectCode("myprj", "other"); !errors.Is(err, ErrProjectCodeExists) {
+		t.Fatalf("expected ErrProjectCodeExists on SetProjectCode, got %v", err)
+	}
+	if _, err := s.SetProjectCode("myprj", "12345"); !errors.Is(err, ErrInvalidProjectCode) {
+		t.Fatalf("expected ErrInvalidProjectCode on SetProjectCode, got %v", err)
+	}
+	updated, err := s.SetProjectCode("myprj", "newcd")
+	if err != nil || updated.Code != "NEWCD" {
+		t.Fatalf("SetProjectCode: %+v (%v)", updated, err)
+	}
+	if _, err := s.GetProject("MYPRJ"); !errors.Is(err, ErrProjectNotFound) {
+		t.Errorf("expected old code MYPRJ not found, got %v", err)
+	}
+	if got, err := s.GetProject("newcd"); err != nil || got.Name != "My Project" {
+		t.Errorf("expected lookup by new code NEWCD, got %+v (%v)", got, err)
 	}
 }

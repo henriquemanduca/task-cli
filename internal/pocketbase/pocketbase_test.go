@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"task-cli/internal/store"
 )
@@ -29,6 +30,7 @@ type fakePB struct {
 	seqConflictRem   int // number of times POST /tasks returns a seq unique conflict
 	createdCols      []string
 	patchTaskCalls   int
+	patchColCalls    int
 }
 
 func newFakePB(token string, preCreateCollections bool) *fakePB {
@@ -42,9 +44,32 @@ func newFakePB(token string, preCreateCollections bool) *fakePB {
 	}
 	if preCreateCollections {
 		f.collections[projectsCollection] = collectionRecord{ID: "pbc_projects", Name: projectsCollection}
-		f.collections[tasksCollection] = collectionRecord{ID: "pbc_tasks", Name: tasksCollection}
+		f.collections[tasksCollection] = collectionRecord{
+			ID:   "pbc_tasks",
+			Name: tasksCollection,
+			Fields: []map[string]any{
+				{"name": "seq", "type": "number", "required": true},
+				{"name": "title", "type": "text", "required": true},
+				{"name": "description", "type": "text", "max": float64(0)},
+			},
+		}
 	}
 	return f
+}
+
+func (f *fakePB) taskDescriptionMax() int {
+	col, ok := f.collections[tasksCollection]
+	if !ok {
+		return 5000
+	}
+	for _, field := range col.Fields {
+		if name, _ := field["name"].(string); name == "description" {
+			if m, ok := field["max"].(float64); ok && int(m) > 0 {
+				return int(m)
+			}
+		}
+	}
+	return 5000
 }
 
 func (f *fakePB) newID(prefix string) string {
@@ -74,7 +99,15 @@ func (f *fakePB) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		name, _ := body["name"].(string)
-		col := collectionRecord{ID: "pbc_" + name, Name: name}
+		var fields []map[string]any
+		if rawFields, ok := body["fields"].([]any); ok {
+			for _, rf := range rawFields {
+				if fm, ok := rf.(map[string]any); ok {
+					fields = append(fields, fm)
+				}
+			}
+		}
+		col := collectionRecord{ID: "pbc_" + name, Name: name, Fields: fields}
 		f.collections[name] = col
 		f.collectionSchema[name] = body
 		f.createdCols = append(f.createdCols, name)
@@ -90,6 +123,20 @@ func (f *fakePB) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			writePBError(w, http.StatusNotFound, "The requested resource wasn't found.", nil)
 			return
+		}
+		if r.Method == http.MethodPatch {
+			f.patchColCalls++
+			var body struct {
+				Fields []map[string]any `json:"fields"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				writePBError(w, http.StatusBadRequest, "bad json", nil)
+				return
+			}
+			if body.Fields != nil {
+				col.Fields = body.Fields
+			}
+			f.collections[name] = col
 		}
 		writeJSON(w, http.StatusOK, col)
 
@@ -140,6 +187,7 @@ func (f *fakePB) handleProjects(w http.ResponseWriter, r *http.Request) {
 		})
 	case http.MethodPost:
 		var body struct {
+			Code        string `json:"code"`
 			Name        string `json:"name"`
 			Description string `json:"description"`
 		}
@@ -151,10 +199,17 @@ func (f *fakePB) handleProjects(w http.ResponseWriter, r *http.Request) {
 				})
 				return
 			}
+			if body.Code != "" && strings.EqualFold(p.Code, body.Code) {
+				writePBError(w, http.StatusBadRequest, "Failed to create record.", map[string]map[string]any{
+					"code": {"code": "validation_not_unique"},
+				})
+				return
+			}
 		}
 		ts := time.Now().UTC().Format("2006-01-02 15:04:05.000Z")
 		rec := projectRecord{
 			ID:          f.newID("prj"),
+			Code:        body.Code,
 			Name:        body.Name,
 			Description: body.Description,
 			Created:     ts,
@@ -174,6 +229,17 @@ func (f *fakePB) handleProjectByID(w http.ResponseWriter, r *http.Request, id st
 	if r.Method == http.MethodPatch {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		if code, ok := body["code"].(string); ok {
+			for otherID, p := range f.projects {
+				if otherID != id && p.Code != "" && strings.EqualFold(p.Code, code) {
+					writePBError(w, http.StatusBadRequest, "Failed to update record.", map[string]map[string]any{
+						"code": {"code": "validation_not_unique"},
+					})
+					return
+				}
+			}
+			rec.Code = code
+		}
 		if name, ok := body["name"].(string); ok {
 			rec.Name = name
 		}
@@ -243,6 +309,12 @@ func (f *fakePB) handleTasks(w http.ResponseWriter, r *http.Request) {
 			Project     string `json:"project"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		if maxLen := f.taskDescriptionMax(); utf8.RuneCountInString(body.Description) > maxLen {
+			writePBError(w, http.StatusBadRequest, "Failed to create record.", map[string]map[string]any{
+				"description": {"code": "validation_max_text_constraint"},
+			})
+			return
+		}
 		for _, existing := range f.tasks {
 			if existing.Seq == body.Seq {
 				writePBError(w, http.StatusBadRequest, "Failed to create record.", map[string]map[string]any{
@@ -285,6 +357,12 @@ func (f *fakePB) handleTaskByID(w http.ResponseWriter, r *http.Request, id strin
 			rec.Title = v
 		}
 		if v, ok := body["description"].(string); ok {
+			if maxLen := f.taskDescriptionMax(); utf8.RuneCountInString(v) > maxLen {
+				writePBError(w, http.StatusBadRequest, "Failed to update record.", map[string]map[string]any{
+					"description": {"code": "validation_max_text_constraint"},
+				})
+				return
+			}
 			rec.Description = v
 		}
 		if v, ok := body["type"].(string); ok {
@@ -365,6 +443,23 @@ func TestLazyAutoSetup(t *testing.T) {
 	if !s.schemaEnsured {
 		t.Fatalf("expected schemaEnsured = true")
 	}
+
+	// Verify projects auto-setup schema includes code field.
+	projSchema := pb.collectionSchema[projectsCollection]
+	rawFields, _ := projSchema["fields"].([]any)
+	hasCode := false
+	for _, f := range rawFields {
+		fm, _ := f.(map[string]any)
+		if fm["name"] == "code" {
+			hasCode = true
+			if fm["min"] != float64(5) || fm["max"] != float64(5) || fm["pattern"] != "^[A-Z]{5}$" {
+				t.Fatalf("unexpected code field schema: %#v", fm)
+			}
+		}
+	}
+	if !hasCode {
+		t.Fatalf("expected code field in projects schema: %#v", rawFields)
+	}
 }
 
 func TestLazyAutoSetupRequiresSuperuser(t *testing.T) {
@@ -390,27 +485,38 @@ func TestProjectsCRUD(t *testing.T) {
 
 	s, _ := Open(srv.URL, "tok")
 
-	if _, err := s.AddProject(".hidden", ""); !errors.Is(err, store.ErrInvalidProjectName) {
+	if _, err := s.AddProject("wrk", "Work", ""); !errors.Is(err, store.ErrInvalidProjectCode) {
+		t.Fatalf("expected ErrInvalidProjectCode, got %v", err)
+	}
+	if _, err := s.AddProject("WORKP", ".hidden", ""); !errors.Is(err, store.ErrInvalidProjectName) {
 		t.Fatalf("expected ErrInvalidProjectName, got %v", err)
 	}
 
-	p, err := s.AddProject("Work", "Daily tasks")
+	p, err := s.AddProject("workp", "Work", "Daily tasks")
 	if err != nil {
 		t.Fatalf("AddProject: %v", err)
 	}
-	if p.Name != "Work" || p.Description != "Daily tasks" {
+	if p.Code != "WORKP" || p.Name != "Work" || p.Description != "Daily tasks" {
 		t.Fatalf("unexpected project: %+v", p)
 	}
 
-	// Case-insensitive duplicate rejected.
-	if _, err := s.AddProject("work", ""); !errors.Is(err, store.ErrProjectExists) {
+	// Case-insensitive duplicate name rejected.
+	if _, err := s.AddProject("OTHER", "work", ""); !errors.Is(err, store.ErrProjectExists) {
 		t.Fatalf("expected ErrProjectExists, got %v", err)
 	}
+	// Case-insensitive duplicate code rejected.
+	if _, err := s.AddProject("WORKP", "Other", ""); !errors.Is(err, store.ErrProjectCodeExists) {
+		t.Fatalf("expected ErrProjectCodeExists, got %v", err)
+	}
 
-	// Case-insensitive lookup.
+	// Case-insensitive lookup by name and by code.
 	got, err := s.GetProject("WORK")
-	if err != nil || got.Name != "Work" {
-		t.Fatalf("GetProject: %+v, %v", got, err)
+	if err != nil || got.Name != "Work" || got.Code != "WORKP" {
+		t.Fatalf("GetProject by name: %+v, %v", got, err)
+	}
+	gotByCode, err := s.GetProject("workp")
+	if err != nil || gotByCode.Name != "Work" || gotByCode.Code != "WORKP" {
+		t.Fatalf("GetProject by code: %+v, %v", gotByCode, err)
 	}
 
 	// Case-only rename allowed.
@@ -419,16 +525,25 @@ func TestProjectsCRUD(t *testing.T) {
 		t.Fatalf("RenameProject case-only: %+v, %v", renamed, err)
 	}
 
-	// Update description.
-	updated, err := s.SetProjectDescription("work", "Updated desc")
+	// Update code (normalized to uppercase).
+	recoded, err := s.SetProjectCode("workp", "wrkit")
+	if err != nil || recoded.Code != "WRKIT" {
+		t.Fatalf("SetProjectCode: %+v, %v", recoded, err)
+	}
+
+	// Update description by code.
+	updated, err := s.SetProjectDescription("WRKIT", "Updated desc")
 	if err != nil || updated.Description != "Updated desc" {
 		t.Fatalf("SetProjectDescription: %+v, %v", updated, err)
 	}
 
-	// Sorting.
-	_, _ = s.AddProject("Alpha", "")
+	// Sorting & duplicate code check on update.
+	_, _ = s.AddProject("ALPHA", "Alpha", "")
+	if _, err := s.SetProjectCode("work", "alpha"); !errors.Is(err, store.ErrProjectCodeExists) {
+		t.Fatalf("expected ErrProjectCodeExists on SetProjectCode, got %v", err)
+	}
 	list, err := s.ListProjects()
-	if err != nil || len(list) != 2 || list[0].Name != "Alpha" || list[1].Name != "work" {
+	if err != nil || len(list) != 2 || list[0].Name != "Alpha" || list[0].Code != "ALPHA" || list[1].Name != "work" || list[1].Code != "WRKIT" {
 		t.Fatalf("ListProjects: %+v, %v", list, err)
 	}
 }
@@ -440,11 +555,11 @@ func TestTasksCRUDAndSeq(t *testing.T) {
 
 	s, _ := Open(srv.URL, "tok")
 
-	if _, err := s.AddProject("Backend", "API"); err != nil {
+	if _, err := s.AddProject("BCKND", "Backend", "API"); err != nil {
 		t.Fatalf("AddProject: %v", err)
 	}
 
-	t1, err := s.Add("First task", "Details", "backend", store.PriorityHigh, store.TypeTask)
+	t1, err := s.Add("First task", "Details", "bcknd", store.PriorityHigh, store.TypeTask)
 	if err != nil {
 		t.Fatalf("Add t1: %v", err)
 	}
@@ -471,7 +586,7 @@ func TestTasksCRUDAndSeq(t *testing.T) {
 		t.Fatalf("GetTask after project rename: %+v, %v", got1, err)
 	}
 
-	// Status change & list filtering.
+	// Status change & list filtering (by name and by code).
 	if _, err := s.SetStatus(1, store.StatusInProgress); err != nil {
 		t.Fatalf("SetStatus: %v", err)
 	}
@@ -481,7 +596,11 @@ func TestTasksCRUDAndSeq(t *testing.T) {
 	}
 	byProj, err := s.List("", "core", "")
 	if err != nil || len(byProj) != 1 || byProj[0].ID != 1 {
-		t.Fatalf("List by project: %+v, %v", byProj, err)
+		t.Fatalf("List by project name: %+v, %v", byProj, err)
+	}
+	byCode, err := s.List("", "BCKND", "")
+	if err != nil || len(byCode) != 1 || byCode[0].ID != 1 {
+		t.Fatalf("List by project code: %+v, %v", byCode, err)
 	}
 
 	// UpdateTask: move to root and update title.
@@ -599,5 +718,76 @@ func TestMemoryTypeAndRecall(t *testing.T) {
 	gotConverted, err := s.IncrementRecall(mem.ID)
 	if err != nil || gotConverted.Recall != 2 || pb.patchTaskCalls != patchesBefore {
 		t.Fatalf("IncrementRecall after convert: %+v, err=%v", gotConverted, err)
+	}
+}
+
+func TestDescriptionMaxAutoSetupAndLazySync(t *testing.T) {
+	// 1. Auto-setup sets configured description max on tasks collection.
+	pb := newFakePB("tok", false)
+	srv := httptest.NewServer(pb)
+	defer srv.Close()
+
+	s, err := Open(srv.URL, "tok", WithDescriptionMax(20000))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	longDesc := strings.Repeat("a", 8000)
+	created, err := s.Add("Long task", longDesc, "", store.PriorityMedium, store.TypeTask)
+	if err != nil || len(created.Description) != 8000 {
+		t.Fatalf("Add long task: got len=%d err=%v", len(created.Description), err)
+	}
+	if pb.taskDescriptionMax() != 20000 {
+		t.Fatalf("expected tasks description max=20000 in schema, got %d", pb.taskDescriptionMax())
+	}
+
+	// 2. Existing collection with default 5000 limit lazily upgrades via PATCH on Add/Update.
+	pbLegacy := newFakePB("tok", true) // pre-created with max: 0 (effective 5000)
+	srvLegacy := httptest.NewServer(pbLegacy)
+	defer srvLegacy.Close()
+
+	sLegacy, _ := Open(srvLegacy.URL, "tok", WithDescriptionMax(12000))
+	tk, err := sLegacy.Add("Short", "ok", "", store.PriorityMedium, store.TypeTask)
+	if err != nil {
+		t.Fatalf("Add short task: %v", err)
+	}
+	if pbLegacy.patchColCalls != 0 {
+		t.Fatalf("expected 0 collection PATCHes for short description, got %d", pbLegacy.patchColCalls)
+	}
+
+	// Updating to 7000 chars triggers lazy PATCH of tasks collection and succeeds.
+	desc7k := strings.Repeat("b", 7000)
+	upd, err := sLegacy.UpdateTask(tk.ID, func(task *store.Task) error {
+		task.Description = desc7k
+		return nil
+	})
+	if err != nil || len(upd.Description) != 7000 {
+		t.Fatalf("UpdateTask 7k: got len=%d err=%v", len(upd.Description), err)
+	}
+	if pbLegacy.patchColCalls != 1 || pbLegacy.taskDescriptionMax() != 12000 {
+		t.Fatalf("expected 1 collection PATCH raising max to 12000, got patches=%d max=%d", pbLegacy.patchColCalls, pbLegacy.taskDescriptionMax())
+	}
+	// Existing fields (seq, title) must be preserved on PATCH.
+	if len(pbLegacy.collections[tasksCollection].Fields) != 3 {
+		t.Fatalf("expected all 3 collection fields preserved, got %#v", pbLegacy.collections[tasksCollection].Fields)
+	}
+
+	// Description exceeding configured limit (12000) returns error without another collection PATCH.
+	desc15k := strings.Repeat("c", 15000)
+	if _, err := sLegacy.Add("Too long", desc15k, "", store.PriorityMedium, store.TypeTask); err == nil {
+		t.Fatal("expected error for description > configured descriptionMax")
+	}
+	if pbLegacy.patchColCalls != 1 {
+		t.Fatalf("expected no extra collection PATCH when exceeding configured limit, got %d", pbLegacy.patchColCalls)
+	}
+
+	// 3. Without superuser permission, lazy sync reports a clear error.
+	pbNoSuper := newFakePB("tok", true)
+	pbNoSuper.allowSetup = false
+	srvNoSuper := httptest.NewServer(pbNoSuper)
+	defer srvNoSuper.Close()
+
+	sNoSuper, _ := Open(srvNoSuper.URL, "tok", WithDescriptionMax(12000))
+	if _, err := sNoSuper.Add("Long", desc7k, "", store.PriorityMedium, store.TypeTask); err == nil || !strings.Contains(err.Error(), "superuser token") {
+		t.Fatalf("expected superuser error when lazy sync fails, got %v", err)
 	}
 }

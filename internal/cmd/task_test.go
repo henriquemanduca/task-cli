@@ -9,7 +9,7 @@ import (
 
 func TestTaskAdd(t *testing.T) {
 	ctx := setupTestContext(t)
-	_ = ProjectAdd(ctx, []string{"PROJ", "My Project"})
+	_ = ProjectAdd(ctx, []string{"PRJAA", "PROJ", "My Project"})
 
 	if err := TaskAdd(ctx, []string{}); err == nil {
 		t.Fatal("expected error without title")
@@ -19,7 +19,7 @@ func TestTaskAdd(t *testing.T) {
 	}
 
 	out, err := captureStdout(func() error {
-		return TaskAdd(ctx, []string{"-p", "proj", "Buy groceries", "Milk, eggs, bread"})
+		return TaskAdd(ctx, []string{"-p", "prjaa", "Buy groceries", "Milk, eggs, bread"})
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -56,8 +56,8 @@ func TestTaskAdd(t *testing.T) {
 
 func TestTaskList(t *testing.T) {
 	ctx := setupTestContext(t)
-	_ = ProjectAdd(ctx, []string{"BETA", "Beta"})
-	_ = ProjectAdd(ctx, []string{"ALPHA", "Alpha"})
+	_ = ProjectAdd(ctx, []string{"BETAA", "BETA", "Beta"})
+	_ = ProjectAdd(ctx, []string{"ALPHA", "ALPHA", "Alpha"})
 	_ = TaskAdd(ctx, []string{"-p", "BETA", "Beta task"})   // 1
 	_ = TaskAdd(ctx, []string{"-p", "ALPHA", "Alpha task"}) // 2
 	_ = TaskAdd(ctx, []string{"Root task"})                 // 3
@@ -86,6 +86,11 @@ func TestTaskList(t *testing.T) {
 		t.Errorf("project filter: %q", out)
 	}
 
+	out, _ = captureStdout(func() error { return TaskList(ctx, []string{"-a", "-p", "betaa", "-n"}) })
+	if out != "1,BETA,pending,\"Beta task\"\n" {
+		t.Errorf("project filter by code: %q", out)
+	}
+
 	out, _ = captureStdout(func() error { return TaskList(ctx, []string{"in-progress"}) })
 	if out != "" {
 		t.Errorf("expected no output (not even header) for empty result, got %q", out)
@@ -98,8 +103,8 @@ func TestTaskList(t *testing.T) {
 
 func TestTaskViewUpdateAndMove(t *testing.T) {
 	ctx := setupTestContext(t)
-	_ = ProjectAdd(ctx, []string{"A", "Project A"})
-	_ = ProjectAdd(ctx, []string{"B", "Project B"})
+	_ = ProjectAdd(ctx, []string{"PRJAA", "A", "Project A"})
+	_ = ProjectAdd(ctx, []string{"PRJBB", "B", "Project B"})
 	_ = TaskAdd(ctx, []string{"-p", "A", "Original title", "Original desc"})
 
 	out, err := captureStdout(func() error { return TaskView(ctx, []string{"1", "-t"}) })
@@ -112,7 +117,7 @@ func TestTaskViewUpdateAndMove(t *testing.T) {
 		}
 	}
 
-	if err := TaskUpdate(ctx, []string{"1", "-p", "b", "--priority", "high", "New title"}); err != nil {
+	if err := TaskUpdate(ctx, []string{"1", "-p", "prjbb", "--priority", "high", "New title"}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	task, _ := ctx.Store.GetTask(1)
@@ -248,7 +253,7 @@ func TestTaskEditOpensFile(t *testing.T) {
 
 func TestMemoryCommandsTypeAndRecall(t *testing.T) {
 	ctx := setupTestContext(t)
-	_ = ProjectAdd(ctx, []string{"PROJ", "My Project"})
+	_ = ProjectAdd(ctx, []string{"PRJAA", "PROJ", "My Project"})
 
 	// Create a regular task and two memories (via memory add and task add --type memory).
 	_ = TaskAdd(ctx, []string{"-p", "PROJ", "Regular task", "Task body"}) // 1
@@ -339,14 +344,14 @@ func TestMemoryCommandsTypeAndRecall(t *testing.T) {
 		t.Errorf("expected Recall: 2 on second view:\n%s", out)
 	}
 
-	// memory list shows all statuses by default with type and recall columns.
+	// memory list shows all statuses by default with id, project, recall, title columns.
 	out, err = captureStdout(func() error { return MemoryList(ctx, nil) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantMemCSV := "id,project,type,status,recall,title\n" +
-		"3,-,memory,done,0,\"Root memory\"\n" +
-		"2,PROJ,memory,pending,2,\"Arch decision\"\n"
+	wantMemCSV := "id,project,recall,title\n" +
+		"3,-,0,\"Root memory\"\n" +
+		"2,PROJ,2,\"Arch decision\"\n"
 	if out != wantMemCSV {
 		t.Errorf("memory list default CSV:\n%q\nwant:\n%q", out, wantMemCSV)
 	}
@@ -356,7 +361,7 @@ func TestMemoryCommandsTypeAndRecall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out != "3,-,memory,done,0,\"Root memory\"\n" {
+	if out != "3,-,0,\"Root memory\"\n" {
 		t.Errorf("memory list -s done: %q", out)
 	}
 

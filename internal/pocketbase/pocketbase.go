@@ -14,29 +14,45 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"task-cli/internal/store"
 )
 
 const (
-	projectsCollection = "projects"
-	tasksCollection    = "tasks"
-	defaultPerPage     = 500
-	maxSeqRetries      = 3
+	projectsCollection    = "projects"
+	tasksCollection       = "tasks"
+	defaultPerPage        = 500
+	maxSeqRetries         = 3
+	DefaultDescriptionMax = 50000
 )
 
 // Store implements store.Store against a PocketBase server.
 type Store struct {
-	baseURL       string
-	token         string
-	httpClient    *http.Client
-	schemaEnsured bool
+	baseURL        string
+	token          string
+	httpClient     *http.Client
+	schemaEnsured  bool
+	descriptionMax int
+}
+
+// Option configures a PocketBase Store.
+type Option func(*Store)
+
+// WithDescriptionMax configures the maximum character length for task
+// descriptions when creating or syncing the PocketBase tasks collection.
+func WithDescriptionMax(max int) Option {
+	return func(s *Store) {
+		if max > 0 {
+			s.descriptionMax = max
+		}
+	}
 }
 
 var _ store.Store = (*Store)(nil)
 
 // Open returns a PocketBase Store configured with baseURL and auth token.
-func Open(baseURL, token string) (*Store, error) {
+func Open(baseURL, token string, opts ...Option) (*Store, error) {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	token = strings.TrimSpace(token)
 	if baseURL == "" {
@@ -45,11 +61,18 @@ func Open(baseURL, token string) (*Store, error) {
 	if token == "" {
 		return nil, errors.New("pocketbase token is required")
 	}
-	return &Store{
-		baseURL:    baseURL,
-		token:      token,
-		httpClient: &http.Client{Timeout: 15 * time.Second},
-	}, nil
+	s := &Store{
+		baseURL:        baseURL,
+		token:          token,
+		httpClient:     &http.Client{Timeout: 15 * time.Second},
+		descriptionMax: DefaultDescriptionMax,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s, nil
 }
 
 // -----------------------------------------------------------------------------
@@ -87,6 +110,7 @@ type listResponse[T any] struct {
 
 type projectRecord struct {
 	ID          string `json:"id"`
+	Code        string `json:"code"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	Created     string `json:"created"`
@@ -111,8 +135,9 @@ type taskRecord struct {
 }
 
 type collectionRecord struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID     string           `json:"id"`
+	Name   string           `json:"name"`
+	Fields []map[string]any `json:"fields,omitempty"`
 }
 
 // -----------------------------------------------------------------------------
@@ -224,12 +249,14 @@ func (s *Store) ensureProjectsCollection() (string, error) {
 		"name": projectsCollection,
 		"type": "base",
 		"fields": []map[string]any{
+			{"name": "code", "type": "text", "required": true, "min": 5, "max": 5, "pattern": "^[A-Z]{5}$"},
 			{"name": "name", "type": "text", "required": true},
 			{"name": "description", "type": "text"},
 			{"name": "created", "type": "autodate", "onCreate": true, "onUpdate": false},
 			{"name": "updated", "type": "autodate", "onCreate": true, "onUpdate": true},
 		},
 		"indexes": []string{
+			"CREATE UNIQUE INDEX idx_projects_code ON projects (code COLLATE NOCASE)",
 			"CREATE UNIQUE INDEX idx_projects_name ON projects (name COLLATE NOCASE)",
 		},
 	}
@@ -256,7 +283,7 @@ func (s *Store) ensureTasksCollection(projectsCollectionID string) error {
 		"fields": []map[string]any{
 			{"name": "seq", "type": "number", "required": true, "onlyInt": true, "min": 1},
 			{"name": "title", "type": "text", "required": true},
-			{"name": "description", "type": "text"},
+			{"name": "description", "type": "text", "max": s.descriptionMax},
 			{
 				"name":      "type",
 				"type":      "select",
@@ -311,6 +338,58 @@ func (s *Store) ensureTasksCollection(projectsCollectionID string) error {
 	return nil
 }
 
+func (s *Store) syncTasksDescriptionMax() (bool, error) {
+	var col collectionRecord
+	if err := s.doRaw(http.MethodGet, "/api/collections/"+tasksCollection, nil, nil, &col); err != nil {
+		return false, wrapSetupError(err)
+	}
+	if len(col.Fields) == 0 {
+		return false, nil
+	}
+	updated := false
+	for _, f := range col.Fields {
+		if name, _ := f["name"].(string); name == "description" {
+			cur, _ := f["max"].(float64)
+			effective := int(cur)
+			if effective == 0 {
+				effective = 5000 // PocketBase default when max is 0/unset
+			}
+			if effective >= s.descriptionMax {
+				return false, nil
+			}
+			f["max"] = s.descriptionMax
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		return false, nil
+	}
+	if err := s.doRaw(http.MethodPatch, "/api/collections/"+tasksCollection, nil, map[string]any{"fields": col.Fields}, &col); err != nil {
+		return false, wrapSetupError(err)
+	}
+	return true, nil
+}
+
+func (s *Store) doTaskWrite(method, path string, query url.Values, payload map[string]any, description string, out any) error {
+	err := s.doRecord(method, path, query, payload, out)
+	if err == nil {
+		return nil
+	}
+	var apiErr *pbError
+	if errors.As(err, &apiErr) && apiErr.Status == http.StatusBadRequest && apiErr.hasFieldError("description") &&
+		s.descriptionMax > 0 && utf8.RuneCountInString(description) <= s.descriptionMax {
+		updated, syncErr := s.syncTasksDescriptionMax()
+		if syncErr != nil {
+			return fmt.Errorf("%w (failed to update tasks.description max to %d: %v)", err, s.descriptionMax, syncErr)
+		}
+		if updated {
+			return s.doRecord(method, path, query, payload, out)
+		}
+	}
+	return err
+}
+
 func wrapSetupError(err error) error {
 	var apiErr *pbError
 	if errors.As(err, &apiErr) && (apiErr.Status == http.StatusUnauthorized || apiErr.Status == http.StatusForbidden) {
@@ -342,9 +421,9 @@ func (s *Store) listProjectRecords() ([]projectRecord, error) {
 	return all, nil
 }
 
-func (s *Store) findProjectRecord(name string) (*projectRecord, error) {
-	name = strings.TrimSpace(name)
-	if name == "" || strings.HasPrefix(name, ".") {
+func (s *Store) findProjectRecord(ref string) (*projectRecord, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || strings.HasPrefix(ref, ".") {
 		return nil, store.ErrProjectNotFound
 	}
 	recs, err := s.listProjectRecords()
@@ -352,7 +431,12 @@ func (s *Store) findProjectRecord(name string) (*projectRecord, error) {
 		return nil, err
 	}
 	for i := range recs {
-		if strings.EqualFold(recs[i].Name, name) {
+		if strings.EqualFold(recs[i].Name, ref) {
+			return &recs[i], nil
+		}
+	}
+	for i := range recs {
+		if recs[i].Code != "" && strings.EqualFold(recs[i].Code, ref) {
 			return &recs[i], nil
 		}
 	}
@@ -361,32 +445,50 @@ func (s *Store) findProjectRecord(name string) (*projectRecord, error) {
 
 func projectFromRecord(r projectRecord) *store.Project {
 	return &store.Project{
+		Code:        strings.ToUpper(strings.TrimSpace(r.Code)),
 		Name:        strings.TrimSpace(r.Name),
 		Description: strings.TrimSpace(r.Description),
 	}
 }
 
 // AddProject creates a new project record.
-func (s *Store) AddProject(name, description string) (*store.Project, error) {
+func (s *Store) AddProject(code, name, description string) (*store.Project, error) {
+	parsedCode, err := store.ParseProjectCode(code)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %q", err, code)
+	}
 	name = strings.TrimSpace(name)
 	if err := store.ValidateProjectName(name); err != nil {
 		return nil, fmt.Errorf("%w: %q", err, name)
 	}
-	if _, err := s.findProjectRecord(name); err == nil {
-		return nil, fmt.Errorf("%w: %q", store.ErrProjectExists, name)
-	} else if !errors.Is(err, store.ErrProjectNotFound) {
+	recs, err := s.listProjectRecords()
+	if err != nil {
 		return nil, err
+	}
+	for _, r := range recs {
+		if strings.EqualFold(r.Name, name) {
+			return nil, fmt.Errorf("%w: %q", store.ErrProjectExists, name)
+		}
+		if r.Code != "" && strings.EqualFold(r.Code, parsedCode) {
+			return nil, fmt.Errorf("%w: %q", store.ErrProjectCodeExists, parsedCode)
+		}
 	}
 
 	payload := map[string]any{
+		"code":        parsedCode,
 		"name":        name,
 		"description": strings.TrimSpace(description),
 	}
 	var created projectRecord
 	if err := s.doRecord(http.MethodPost, "/api/collections/"+projectsCollection+"/records", nil, payload, &created); err != nil {
 		var apiErr *pbError
-		if errors.As(err, &apiErr) && apiErr.Status == http.StatusBadRequest && apiErr.hasFieldError("name") {
-			return nil, fmt.Errorf("%w: %q", store.ErrProjectExists, name)
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusBadRequest {
+			if apiErr.hasFieldError("code") {
+				return nil, fmt.Errorf("%w: %q", store.ErrProjectCodeExists, parsedCode)
+			}
+			if apiErr.hasFieldError("name") {
+				return nil, fmt.Errorf("%w: %q", store.ErrProjectExists, name)
+			}
 		}
 		return nil, err
 	}
@@ -409,9 +511,9 @@ func (s *Store) ListProjects() ([]store.Project, error) {
 	return projects, nil
 }
 
-// GetProject finds a project by name (case-insensitive).
-func (s *Store) GetProject(name string) (*store.Project, error) {
-	rec, err := s.findProjectRecord(name)
+// GetProject finds a project by name or code (case-insensitive).
+func (s *Store) GetProject(ref string) (*store.Project, error) {
+	rec, err := s.findProjectRecord(ref)
 	if err != nil {
 		return nil, err
 	}
@@ -419,8 +521,8 @@ func (s *Store) GetProject(name string) (*store.Project, error) {
 }
 
 // RenameProject renames an existing project. Case-only renames are allowed.
-func (s *Store) RenameProject(name, newName string) (*store.Project, error) {
-	rec, err := s.findProjectRecord(name)
+func (s *Store) RenameProject(ref, newName string) (*store.Project, error) {
+	rec, err := s.findProjectRecord(ref)
 	if err != nil {
 		return nil, err
 	}
@@ -431,10 +533,14 @@ func (s *Store) RenameProject(name, newName string) (*store.Project, error) {
 	if newName == rec.Name {
 		return projectFromRecord(*rec), nil
 	}
-	if other, err := s.findProjectRecord(newName); err == nil && other.ID != rec.ID {
-		return nil, fmt.Errorf("%w: %q", store.ErrProjectExists, other.Name)
-	} else if err != nil && !errors.Is(err, store.ErrProjectNotFound) {
+	recs, err := s.listProjectRecords()
+	if err != nil {
 		return nil, err
+	}
+	for _, other := range recs {
+		if other.ID != rec.ID && strings.EqualFold(other.Name, newName) {
+			return nil, fmt.Errorf("%w: %q", store.ErrProjectExists, other.Name)
+		}
 	}
 
 	var updated projectRecord
@@ -445,9 +551,41 @@ func (s *Store) RenameProject(name, newName string) (*store.Project, error) {
 	return projectFromRecord(updated), nil
 }
 
+// SetProjectCode updates a project's code (validated and normalized to uppercase).
+func (s *Store) SetProjectCode(ref, code string) (*store.Project, error) {
+	rec, err := s.findProjectRecord(ref)
+	if err != nil {
+		return nil, err
+	}
+	parsedCode, err := store.ParseProjectCode(code)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %q", err, code)
+	}
+	recs, err := s.listProjectRecords()
+	if err != nil {
+		return nil, err
+	}
+	for _, other := range recs {
+		if other.ID != rec.ID && other.Code != "" && strings.EqualFold(other.Code, parsedCode) {
+			return nil, fmt.Errorf("%w: %q", store.ErrProjectCodeExists, parsedCode)
+		}
+	}
+
+	var updated projectRecord
+	payload := map[string]any{"code": parsedCode}
+	if err := s.doRecord(http.MethodPatch, "/api/collections/"+projectsCollection+"/records/"+rec.ID, nil, payload, &updated); err != nil {
+		var apiErr *pbError
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusBadRequest && apiErr.hasFieldError("code") {
+			return nil, fmt.Errorf("%w: %q", store.ErrProjectCodeExists, parsedCode)
+		}
+		return nil, err
+	}
+	return projectFromRecord(updated), nil
+}
+
 // SetProjectDescription updates (or clears) a project's description.
-func (s *Store) SetProjectDescription(name, description string) (*store.Project, error) {
-	rec, err := s.findProjectRecord(name)
+func (s *Store) SetProjectDescription(ref, description string) (*store.Project, error) {
+	rec, err := s.findProjectRecord(ref)
 	if err != nil {
 		return nil, err
 	}
@@ -555,6 +693,7 @@ func (s *Store) Add(title, description, projectName string, priority store.Prior
 		canonicalProject = p.Name
 	}
 
+	trimmedDesc := strings.TrimSpace(description)
 	var lastErr error
 	for attempt := 0; attempt < maxSeqRetries; attempt++ {
 		seq, err := s.nextSeq()
@@ -564,7 +703,7 @@ func (s *Store) Add(title, description, projectName string, priority store.Prior
 		payload := map[string]any{
 			"seq":         seq,
 			"title":       strings.TrimSpace(title),
-			"description": strings.TrimSpace(description),
+			"description": trimmedDesc,
 			"type":        string(parsedType),
 			"status":      string(store.StatusPending),
 			"priority":    string(priority),
@@ -573,7 +712,7 @@ func (s *Store) Add(title, description, projectName string, priority store.Prior
 		}
 		q := url.Values{"expand": {"project"}}
 		var created taskRecord
-		err = s.doRecord(http.MethodPost, "/api/collections/"+tasksCollection+"/records", q, payload, &created)
+		err = s.doTaskWrite(http.MethodPost, "/api/collections/"+tasksCollection+"/records", q, payload, trimmedDesc, &created)
 		if err == nil {
 			t := taskFromRecord(created)
 			if t.ProjectName == "" && canonicalProject != "" {
@@ -642,6 +781,13 @@ func (s *Store) List(statusFilter, projectFilter, typeFilter string) ([]store.Ta
 
 	var tasks []store.Task
 	projectFilter = strings.TrimSpace(projectFilter)
+	if projectFilter != "" {
+		if p, err := s.findProjectRecord(projectFilter); err == nil {
+			projectFilter = p.Name
+		} else if !errors.Is(err, store.ErrProjectNotFound) {
+			return nil, err
+		}
+	}
 	for page := 1; ; page++ {
 		q := url.Values{
 			"expand":  {"project"},
@@ -719,9 +865,10 @@ func (s *Store) UpdateTask(id int64, fn func(t *store.Task) error) (*store.Task,
 		canonicalProject = p.Name
 	}
 
+	trimmedDesc := strings.TrimSpace(t.Description)
 	payload := map[string]any{
 		"title":       strings.TrimSpace(t.Title),
-		"description": strings.TrimSpace(t.Description),
+		"description": trimmedDesc,
 		"type":        string(t.Type),
 		"status":      string(t.Status),
 		"priority":    string(t.Priority),
@@ -730,7 +877,7 @@ func (s *Store) UpdateTask(id int64, fn func(t *store.Task) error) (*store.Task,
 	}
 	q := url.Values{"expand": {"project"}}
 	var updated taskRecord
-	if err := s.doRecord(http.MethodPatch, "/api/collections/"+tasksCollection+"/records/"+rec.ID, q, payload, &updated); err != nil {
+	if err := s.doTaskWrite(http.MethodPatch, "/api/collections/"+tasksCollection+"/records/"+rec.ID, q, payload, trimmedDesc, &updated); err != nil {
 		return nil, err
 	}
 	res := taskFromRecord(updated)

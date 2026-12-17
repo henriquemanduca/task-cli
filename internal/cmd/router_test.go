@@ -561,7 +561,7 @@ func TestRouter_MemoryDomainTree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("m ls: %v", err)
 	}
-	if !strings.Contains(out, "id,project,type,status,recall,title\n") || !strings.Contains(out, "1,-,memory,pending,0,\"Router Memory\"") {
+	if !strings.Contains(out, "id,project,recall,title\n") || !strings.Contains(out, "1,-,0,\"Router Memory\"") {
 		t.Fatalf("unexpected m ls output:\n%s", out)
 	}
 

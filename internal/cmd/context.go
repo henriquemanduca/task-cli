@@ -153,7 +153,11 @@ func ResolveContext(args []string) (*Context, []string, error) {
 
 	switch cfg.Backend {
 	case config.BackendPocketBase:
-		s, err := pocketbase.Open(cfg.PocketBase.URL, cfg.PocketBase.Token)
+		s, err := pocketbase.Open(
+			cfg.PocketBase.URL,
+			cfg.PocketBase.Token,
+			pocketbase.WithDescriptionMax(cfg.PocketBase.DescriptionMax),
+		)
 		if err != nil {
 			return nil, nil, err
 		}

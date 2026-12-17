@@ -12,7 +12,7 @@ Obsidian/any editor.
   .task-cli.yaml                   # vault settings (next_id), created automatically
   0004-tarefa-avulsa.md            # task without project (vault root)
   Task CLI/                        # project folder (folder name = project name)
-    .project.yaml                  # project settings: optional description
+    .project.yaml                  # project settings: code (5 letters, uppercase) + optional description
     0003-ajustar-filtro.md         # task: <id>-<slug>.md
     0007-novo-design.md
 ```
@@ -40,11 +40,14 @@ Free-form Markdown description.
   moving the task to another project moves the file.
 - Files can be edited by hand. Unknown frontmatter keys (e.g. `tags`) are kept when
   the CLI rewrites a file. Files that do not match `<id>-*.md` are ignored.
-- **Projects have no code or ID: the project name is the folder name** (spaces and
-  accents allowed). Commands match it case-insensitively (`-p "task cli"`).
-- `project add` creates the folder plus `.project.yaml`, which holds only an optional
+- **Projects**: folder name = project name (spaces and accents allowed), and each
+  project has a unique **code** of exactly 5 letters (`A-Z`, saved in uppercase) stored in
+  `.project.yaml`. Commands accept either project name or code (case-insensitive, e.g.
+  `-p "task cli"` or `-p TSKCL`).
+- `project add` creates the folder plus `.project.yaml`, which holds `code` and an optional
   `description`. A folder created by hand is a project too (no `.project.yaml`
-  needed). Hidden folders (starting with `.`) are ignored.
+  needed; its code shows as `-` until set via `project update --code`). Hidden folders
+  (starting with `.`) are ignored.
 
 ## Configuration
 
@@ -59,6 +62,7 @@ vault: ~/.task-cli-vault     # ~, $VARS and paths relative to the config file wo
 pocketbase:
   url: http://127.0.0.1:8090
   token: $TASK_CLI_PB_TOKEN  # superuser token (auto-creates collections on first use)
+  description_max: 50000     # max characters for task descriptions (default: 50000; PocketBase default is 5000)
 ```
 
 `task-cli config` opens this file in `$EDITOR` (then `$VISUAL`, default `nano`),
@@ -76,28 +80,40 @@ When `backend: pocketbase` is configured (PocketBase v0.23+):
 - Authentication uses a token (`pocketbase.token` or `TASK_CLI_PB_TOKEN`). Using a
   superuser impersonation token allows **lazy auto-setup**: on the first request that
   hits missing collections, `task-cli` automatically creates the `projects` and `tasks`
-  collections (with a unique integer `seq` field, `type` select `task`/`memory`, and
+  collections (with a unique integer `seq` field, `description` max length set from
+  `pocketbase.description_max` — default `50000`, `type` select `task`/`memory`, and
   integer `recall` field on `tasks`).
-- **Existing PocketBase collections**: if your `tasks` collection was created before
-  `type` and `recall` were added, add two fields manually in the PocketBase Admin UI:
-  `type` (Select, single value: `task`, `memory`) and `recall` (Number, integer only,
-  min `0`). Records with an empty `type` are treated as `task` with `recall = 0`.
+- **Task description max length**: configurable via `pocketbase.description_max` or
+  `TASK_CLI_PB_DESCRIPTION_MAX` (default `50000`). On existing `tasks` collections that
+  still have a lower limit (such as PocketBase's 5000 default), saving a longer
+  description within `description_max` automatically updates `tasks.description`'s `max`
+  constraint via the PocketBase API (requires a superuser token; otherwise adjust `Max
+  length` manually in the PocketBase Admin UI).
+- **Existing PocketBase collections**:
+  - If your `projects` collection was created before `code` was added, add a `code` field
+    manually in the PocketBase Admin UI (Text, required, min `5`, max `5`, pattern
+    `^[A-Z]{5}$`, plus a unique index on `code COLLATE NOCASE`).
+  - If your `tasks` collection was created before `type` and `recall` were added, add two
+    fields manually in the PocketBase Admin UI: `type` (Select, single value: `task`,
+    `memory`) and `recall` (Number, integer only, min `0`). Records with an empty `type`
+    are treated as `task` with `recall = 0`.
 - `task delete <id>` permanently removes the task record from the `tasks` collection.
 - `task edit <id>` renders the task to a temporary Markdown file, opens it in `$EDITOR`,
   and saves changes back to PocketBase.
 
 Overrides (mainly for tests and scripting): `TASK_CLI_CONFIG=<file>` selects another
-config file; `TASK_CLI_BACKEND=vault|pocketbase`, `TASK_CLI_PB_URL`, and
-`TASK_CLI_PB_TOKEN` override backend settings; `TASK_CLI_VAULT=<dir>` or the hidden
-global flag `--vault <dir>` force the local vault backend directly.
+config file; `TASK_CLI_BACKEND=vault|pocketbase`, `TASK_CLI_PB_URL`, `TASK_CLI_PB_TOKEN`,
+and `TASK_CLI_PB_DESCRIPTION_MAX` override backend settings; `TASK_CLI_VAULT=<dir>` or the
+hidden global flag `--vault <dir>` force the local vault backend directly.
 
 ## Commands
 
 ```bash
 # Projects
-task-cli project add "Task CLI" "Optional description"       # alias: create
-task-cli project list [-d] [-n]                               # alias: ls; -d adds descriptions
-task-cli project view "Task CLI"                              # alias: show
+task-cli project add TSKCL "Task CLI" "Optional description"  # alias: create; code = 5 letters (saved uppercase)
+task-cli project list [-d] [-n]                               # alias: ls; columns: code, name [, description]
+task-cli project view TSKCL                                   # alias: show (accepts name or code)
+task-cli project update TSKCL --code NEWCD                    # updates project code (-c/--code)
 task-cli project update "Task CLI" --name "New name"          # renames the folder (tasks move with it)
 task-cli project update "Task CLI" --desc "New description"   # --desc "" clears it
 
@@ -144,10 +160,11 @@ Global flags: `-F/--format csv|table` (anywhere in the command line), `-h/--help
   Nothing is printed when there are no rows.
 
 ```
-# task list columns (csv):    id, project, status, title [, created_at]
-# memory list columns (csv):  id, project, type, status, recall, title [, created_at]
-# list columns (table):       ID  PROJECT  TYPE  STATUS  PRIORITY  RECALL  TITLE  [CREATED_AT]
-# project list columns:       name [, description]
+# task list columns (csv):      id, project, status, title [, created_at]
+# task list columns (table):    ID  PROJECT  TYPE  STATUS  PRIORITY  TITLE  [CREATED_AT]
+# memory list columns (csv):    id, project, recall, title [, created_at]
+# memory list columns (table):  ID  PROJECT  RECALL  TITLE  [CREATED_AT]
+# project list columns:         code, name [, description]
 ```
 
 ## Build & test

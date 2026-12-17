@@ -20,11 +20,12 @@ backend: vault
 vault: ` + config.DefaultVault + `
 
 # pocketbase: used when backend is "pocketbase" (also overridable via
-#             TASK_CLI_PB_URL and TASK_CLI_PB_TOKEN).
+#             TASK_CLI_PB_URL, TASK_CLI_PB_TOKEN and TASK_CLI_PB_DESCRIPTION_MAX).
 #             Token should be a superuser token so collections are created automatically.
 # pocketbase:
 #   url: http://127.0.0.1:8090
 #   token: $TASK_CLI_PB_TOKEN
+#   description_max: 50000
 `
 
 // ConfigEdit opens the config file in the external editor, creating it from a

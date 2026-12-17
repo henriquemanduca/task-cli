@@ -8,6 +8,7 @@
 //	pocketbase:
 //	  url: https://pb.example.com
 //	  token: $TASK_CLI_PB_TOKEN
+//	  description_max: 50000
 package config
 
 import (
@@ -18,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -25,6 +27,10 @@ import (
 
 // DefaultVault is used when no vault is configured.
 const DefaultVault = "~/.task-cli-vault"
+
+// DefaultDescriptionMax is the default maximum character length configured for
+// task descriptions in PocketBase (overrides PocketBase's 5000 default).
+const DefaultDescriptionMax = 50000
 
 // Supported storage backends.
 const (
@@ -34,8 +40,9 @@ const (
 
 // PocketBaseConfig holds connection settings for the PocketBase backend.
 type PocketBaseConfig struct {
-	URL   string `yaml:"url"`
-	Token string `yaml:"token"`
+	URL            string `yaml:"url"`
+	Token          string `yaml:"token"`
+	DescriptionMax int    `yaml:"description_max"`
 }
 
 // Config is the parsed configuration file.
@@ -60,8 +67,8 @@ func Path() (string, error) {
 // Load reads the config file at path. A missing file yields the defaults.
 // The vault path is expanded (~, $VARS) and made absolute; relative paths are
 // resolved against the config file's folder.
-// Environment overrides (TASK_CLI_BACKEND, TASK_CLI_PB_URL, TASK_CLI_PB_TOKEN)
-// take precedence over file values.
+// Environment overrides (TASK_CLI_BACKEND, TASK_CLI_PB_URL, TASK_CLI_PB_TOKEN,
+// TASK_CLI_PB_DESCRIPTION_MAX) take precedence over file values.
 func Load(path string) (*Config, error) {
 	cfg := &Config{}
 	data, err := os.ReadFile(path)
@@ -103,6 +110,19 @@ func Load(path string) (*Config, error) {
 	}
 	if envToken := strings.TrimSpace(os.Getenv("TASK_CLI_PB_TOKEN")); envToken != "" {
 		cfg.PocketBase.Token = envToken
+	}
+	if envDescMax := strings.TrimSpace(os.Getenv("TASK_CLI_PB_DESCRIPTION_MAX")); envDescMax != "" {
+		n, err := strconv.Atoi(envDescMax)
+		if err != nil || n <= 0 {
+			return nil, fmt.Errorf("invalid TASK_CLI_PB_DESCRIPTION_MAX %q (must be a positive integer)", envDescMax)
+		}
+		cfg.PocketBase.DescriptionMax = n
+	}
+	if cfg.PocketBase.DescriptionMax < 0 {
+		return nil, fmt.Errorf("invalid pocketbase.description_max %d (must be a positive integer)", cfg.PocketBase.DescriptionMax)
+	}
+	if cfg.PocketBase.DescriptionMax == 0 {
+		cfg.PocketBase.DescriptionMax = DefaultDescriptionMax
 	}
 
 	if cfg.Backend == BackendPocketBase {

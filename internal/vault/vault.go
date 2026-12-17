@@ -6,7 +6,7 @@
 //	  .task-cli.yaml              vault settings (next_id)
 //	  0004-task-without-project.md
 //	  <Project name>/             project folder (folder name = project name)
-//	    .project.yaml             project settings (optional description)
+//	    .project.yaml             project settings (code, optional description)
 //	    0003-some-task.md         task file: <id>-<slug>.md
 //
 // Task files carry YAML frontmatter (status, priority, dates) followed by a
@@ -31,8 +31,10 @@ import (
 
 var (
 	ErrProjectExists      = store.ErrProjectExists
+	ErrProjectCodeExists  = store.ErrProjectCodeExists
 	ErrProjectNotFound    = store.ErrProjectNotFound
 	ErrInvalidProjectName = store.ErrInvalidProjectName
+	ErrInvalidProjectCode = store.ErrInvalidProjectCode
 	ErrTaskNotFound       = store.ErrTaskNotFound
 	ErrInvalidStatus      = store.ErrInvalidStatus
 	ErrInvalidPriority    = store.ErrInvalidPriority
@@ -82,6 +84,11 @@ func ParseTaskType(raw string) (TaskType, bool) {
 	return store.ParseTaskType(raw)
 }
 
+// ParseProjectCode validates and normalizes a project code (5 ASCII letters, uppercase).
+func ParseProjectCode(raw string) (string, error) {
+	return store.ParseProjectCode(raw)
+}
+
 // Project is a folder in the vault root; its name is the folder name.
 type Project = store.Project
 
@@ -112,6 +119,7 @@ var now = func() time.Time { return time.Now().Truncate(time.Second) }
 
 // projectMeta is the content of <project>/.project.yaml. Unknown keys are ignored.
 type projectMeta struct {
+	Code        string `yaml:"code"`
 	Description string `yaml:"description"`
 }
 
@@ -132,14 +140,59 @@ func validateName(name string) error {
 	return nil
 }
 
+// findProjectByName finds a project by folder name (case-insensitive).
+func (s *Store) findProjectByName(name string) (*Project, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || !isProjectDir(name) {
+		return nil, ErrProjectNotFound
+	}
+	entries, err := os.ReadDir(s.Root)
+	if err != nil {
+		return nil, fmt.Errorf("reading vault: %w", err)
+	}
+	for _, e := range entries {
+		if e.IsDir() && isProjectDir(e.Name()) && strings.EqualFold(e.Name(), name) {
+			return s.loadProject(e.Name())
+		}
+	}
+	return nil, ErrProjectNotFound
+}
+
+// findProjectByCode finds a project by its code (case-insensitive).
+func (s *Store) findProjectByCode(code string) (*Project, error) {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return nil, ErrProjectNotFound
+	}
+	projects, err := s.ListProjects()
+	if err != nil {
+		return nil, err
+	}
+	for i := range projects {
+		if projects[i].Code != "" && strings.EqualFold(projects[i].Code, code) {
+			return &projects[i], nil
+		}
+	}
+	return nil, ErrProjectNotFound
+}
+
 // AddProject creates a project folder and its .project.yaml.
-func (s *Store) AddProject(name, description string) (*Project, error) {
+func (s *Store) AddProject(code, name, description string) (*Project, error) {
+	parsedCode, err := store.ParseProjectCode(code)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %q", err, code)
+	}
 	name = strings.TrimSpace(name)
 	if err := validateName(name); err != nil {
 		return nil, err
 	}
-	if _, err := s.GetProject(name); err == nil {
+	if _, err := s.findProjectByName(name); err == nil {
 		return nil, fmt.Errorf("%w: %q", ErrProjectExists, name)
+	} else if !errors.Is(err, ErrProjectNotFound) {
+		return nil, err
+	}
+	if _, err := s.findProjectByCode(parsedCode); err == nil {
+		return nil, fmt.Errorf("%w: %q", ErrProjectCodeExists, parsedCode)
 	} else if !errors.Is(err, ErrProjectNotFound) {
 		return nil, err
 	}
@@ -151,11 +204,19 @@ func (s *Store) AddProject(name, description string) (*Project, error) {
 		}
 		return nil, fmt.Errorf("creating project folder: %w", err)
 	}
-	p := &Project{Name: name, Path: dir}
-	if err := s.setProjectDescription(p, description); err != nil {
+	description = strings.TrimSpace(description)
+	err = editYAMLFile(filepath.Join(dir, ProjectFile), "task-cli project settings", func(m *yaml.Node) {
+		setMappingValue(m, "code", parsedCode, "!!str")
+		if description == "" {
+			deleteMappingKey(m, "description")
+		} else {
+			setMappingValue(m, "description", description, "!!str")
+		}
+	})
+	if err != nil {
 		return nil, err
 	}
-	return p, nil
+	return &Project{Code: parsedCode, Name: name, Description: description, Path: dir}, nil
 }
 
 // ListProjects returns every project folder, sorted by name (case-insensitive).
@@ -181,28 +242,22 @@ func (s *Store) ListProjects() ([]Project, error) {
 	return projects, nil
 }
 
-// GetProject finds a project by name (case-insensitive).
-func (s *Store) GetProject(name string) (*Project, error) {
-	name = strings.TrimSpace(name)
-	if name == "" || !isProjectDir(name) {
+// GetProject finds a project by name or code (case-insensitive).
+func (s *Store) GetProject(ref string) (*Project, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || !isProjectDir(ref) {
 		return nil, ErrProjectNotFound
 	}
-	entries, err := os.ReadDir(s.Root)
-	if err != nil {
-		return nil, fmt.Errorf("reading vault: %w", err)
+	if p, err := s.findProjectByName(ref); err == nil || !errors.Is(err, ErrProjectNotFound) {
+		return p, err
 	}
-	for _, e := range entries {
-		if e.IsDir() && isProjectDir(e.Name()) && strings.EqualFold(e.Name(), name) {
-			return s.loadProject(e.Name())
-		}
-	}
-	return nil, ErrProjectNotFound
+	return s.findProjectByCode(ref)
 }
 
 // RenameProject renames the project folder (tasks move with it).
 // A case-only change of the name is allowed.
-func (s *Store) RenameProject(name, newName string) (*Project, error) {
-	p, err := s.GetProject(name)
+func (s *Store) RenameProject(ref, newName string) (*Project, error) {
+	p, err := s.GetProject(ref)
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +268,7 @@ func (s *Store) RenameProject(name, newName string) (*Project, error) {
 	if newName == p.Name {
 		return p, nil
 	}
-	if other, err := s.GetProject(newName); err == nil && other.Path != p.Path {
+	if other, err := s.findProjectByName(newName); err == nil && other.Path != p.Path {
 		return nil, fmt.Errorf("%w: %q", ErrProjectExists, other.Name)
 	} else if err != nil && !errors.Is(err, ErrProjectNotFound) {
 		return nil, err
@@ -225,9 +280,34 @@ func (s *Store) RenameProject(name, newName string) (*Project, error) {
 	return s.loadProject(newName)
 }
 
+// SetProjectCode updates a project's code (validated and normalized to uppercase).
+func (s *Store) SetProjectCode(ref, code string) (*Project, error) {
+	p, err := s.GetProject(ref)
+	if err != nil {
+		return nil, err
+	}
+	parsedCode, err := store.ParseProjectCode(code)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %q", err, code)
+	}
+	if other, err := s.findProjectByCode(parsedCode); err == nil && other.Path != p.Path {
+		return nil, fmt.Errorf("%w: %q", ErrProjectCodeExists, parsedCode)
+	} else if err != nil && !errors.Is(err, ErrProjectNotFound) {
+		return nil, err
+	}
+	err = editYAMLFile(filepath.Join(p.Path, ProjectFile), "task-cli project settings", func(m *yaml.Node) {
+		setMappingValue(m, "code", parsedCode, "!!str")
+	})
+	if err != nil {
+		return nil, err
+	}
+	p.Code = parsedCode
+	return p, nil
+}
+
 // SetProjectDescription updates (or clears) the project description.
-func (s *Store) SetProjectDescription(name, description string) (*Project, error) {
-	p, err := s.GetProject(name)
+func (s *Store) SetProjectDescription(ref, description string) (*Project, error) {
+	p, err := s.GetProject(ref)
 	if err != nil {
 		return nil, err
 	}
@@ -259,7 +339,12 @@ func (s *Store) loadProject(dirName string) (*Project, error) {
 	if err := decodeYAMLFile(filepath.Join(dir, ProjectFile), &meta); err != nil {
 		return nil, err
 	}
-	return &Project{Name: dirName, Description: strings.TrimSpace(meta.Description), Path: dir}, nil
+	return &Project{
+		Code:        strings.ToUpper(strings.TrimSpace(meta.Code)),
+		Name:        dirName,
+		Description: strings.TrimSpace(meta.Description),
+		Path:        dir,
+	}, nil
 }
 
 // -----------------------------------------------------------------------------
@@ -517,13 +602,21 @@ func (s *Store) List(statusFilter, projectFilter, typeFilter string) ([]Task, er
 			return nil, fmt.Errorf("%w: %q", ErrInvalidType, typeFilter)
 		}
 	}
+	resolvedProject := strings.TrimSpace(projectFilter)
+	if resolvedProject != "" {
+		if p, err := s.GetProject(resolvedProject); err == nil {
+			resolvedProject = p.Name
+		} else if !errors.Is(err, ErrProjectNotFound) {
+			return nil, err
+		}
+	}
 	files, err := s.scanTaskFiles()
 	if err != nil {
 		return nil, err
 	}
 	var tasks []Task
 	for _, f := range files {
-		if projectFilter != "" && !strings.EqualFold(f.project, strings.TrimSpace(projectFilter)) {
+		if resolvedProject != "" && !strings.EqualFold(f.project, resolvedProject) {
 			continue
 		}
 		t, err := loadTask(f)

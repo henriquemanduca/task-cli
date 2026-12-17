@@ -170,11 +170,11 @@ func TestDecoupledActions_IsolatedPipeline(t *testing.T) {
 	}
 
 	// Parse success
-	pArgs, err := projectAction.Parse(ctx, []string{"TDEC", "Decoupled", "Description"})
+	pArgs, err := projectAction.Parse(ctx, []string{"tdecc", "TDEC", "Decoupled", "Description"})
 	if err != nil {
 		t.Fatalf("unexpected error parsing project add args: %v", err)
 	}
-	if pArgs.Name != "TDEC" || pArgs.Description != "Decoupled Description" {
+	if pArgs.Code != "TDECC" || pArgs.Name != "TDEC" || pArgs.Description != "Decoupled Description" {
 		t.Errorf("unexpected parsed project args: %+v", pArgs)
 	}
 
@@ -183,8 +183,8 @@ func TestDecoupledActions_IsolatedPipeline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error executing project add: %v", err)
 	}
-	if project.Name != "TDEC" {
-		t.Errorf("expected project name 'TDEC', got %s", project.Name)
+	if project.Name != "TDEC" || project.Code != "TDECC" {
+		t.Errorf("expected project name 'TDEC' and code 'TDECC', got %+v", project)
 	}
 
 	// Format
@@ -193,7 +193,7 @@ func TestDecoupledActions_IsolatedPipeline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error formatting project add: %v", err)
 	}
-	if !strings.Contains(pBuf.String(), "Project 'TDEC' created successfully") {
+	if !strings.Contains(pBuf.String(), "Project 'TDEC' (TDECC) created successfully") {
 		t.Errorf("unexpected formatted output: %q", pBuf.String())
 	}
 

@@ -11,8 +11,10 @@ import (
 
 var (
 	ErrProjectExists      = errors.New("project already exists")
+	ErrProjectCodeExists  = errors.New("project code already exists")
 	ErrProjectNotFound    = errors.New("project not found")
 	ErrInvalidProjectName = errors.New("invalid project name")
+	ErrInvalidProjectCode = errors.New("invalid project code")
 	ErrTaskNotFound       = errors.New("task not found")
 	ErrInvalidStatus      = errors.New("invalid status")
 	ErrInvalidPriority    = errors.New("invalid priority")
@@ -89,8 +91,25 @@ func ValidateProjectName(name string) error {
 	return nil
 }
 
+// ParseProjectCode validates and normalizes a project code.
+// A valid code consists of exactly 5 ASCII letters and is returned in uppercase.
+func ParseProjectCode(raw string) (string, error) {
+	code := strings.TrimSpace(raw)
+	if len(code) != 5 {
+		return "", ErrInvalidProjectCode
+	}
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+			return "", ErrInvalidProjectCode
+		}
+	}
+	return strings.ToUpper(code), nil
+}
+
 // Project represents a task project.
 type Project struct {
+	Code        string
 	Name        string
 	Description string
 	Path        string // local folder path (vault backend only; empty for remote backends)
@@ -117,11 +136,12 @@ type Task struct {
 // Store is the persistence contract implemented by storage backends.
 type Store interface {
 	// Projects
-	AddProject(name, description string) (*Project, error)
+	AddProject(code, name, description string) (*Project, error)
 	ListProjects() ([]Project, error)
-	GetProject(name string) (*Project, error)
-	RenameProject(name, newName string) (*Project, error)
-	SetProjectDescription(name, description string) (*Project, error)
+	GetProject(ref string) (*Project, error)
+	RenameProject(ref, newName string) (*Project, error)
+	SetProjectCode(ref, code string) (*Project, error)
+	SetProjectDescription(ref, description string) (*Project, error)
 
 	// Tasks
 	Add(title, description, projectName string, priority Priority, taskType TaskType) (*Task, error)

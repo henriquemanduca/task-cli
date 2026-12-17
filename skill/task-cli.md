@@ -16,21 +16,26 @@ binary, or `./dist/task-cli` from a source checkout (`make build`).
 ## Storage (vault)
 
 - Tasks are Markdown files in a vault folder (default `~/.task-cli-vault`).
-- Each subfolder is a project; **the project name is the folder name** (no codes/IDs,
-  spaces allowed, matched case-insensitively); tasks without a
+- Each subfolder is a project; **the project name is the folder name** (spaces allowed),
+  and each project has a unique 5-letter **code** (`A-Z`, saved uppercase) in `.project.yaml`.
+  Commands match projects by name or code (case-insensitive); tasks without a
   project live in the vault root.
 - Task file name: `<id>-<slug>.md` (e.g. `Task CLI/0003-ajustar-filtro.md`). IDs are
   global across the vault and never reused (counter `next_id` in `<vault>/.task-cli.yaml`).
 - Task file content: YAML frontmatter (`type`, `status`, `priority`, optional `recall`, `created`,
   `updated`), then `# Title`, then the
   description in Markdown.
-- `<project>/.project.yaml` holds only an optional `description` (created by `project add`).
+- `<project>/.project.yaml` holds `code` (5 letters, uppercase) and an optional `description`
+  (created by `project add`).
 - Config: `~/.config/task-cli/config.yaml` supports `backend: vault` (default, with `vault: <path>`)
-  or `backend: pocketbase` (with `pocketbase.url` and `pocketbase.token`, or env vars
-  `TASK_CLI_BACKEND`, `TASK_CLI_PB_URL`, `TASK_CLI_PB_TOKEN`; lazy auto-setup creates
-  `projects` and `tasks` collections with `seq`, `type`, and `recall` fields on first use;
-  existing PocketBase `tasks` collections need `type` (select: `task`, `memory`) and
-  `recall` (number, integer, min 0) added manually). `task-cli config`
+  or `backend: pocketbase` (with `pocketbase.url`, `pocketbase.token`, and optional
+  `pocketbase.description_max` — default `50000`, or env vars `TASK_CLI_BACKEND`,
+  `TASK_CLI_PB_URL`, `TASK_CLI_PB_TOKEN`, `TASK_CLI_PB_DESCRIPTION_MAX`; lazy auto-setup
+  creates `projects` (with unique 5-letter `code`) and `tasks` collections with `seq`,
+  `description` max length, `type`, and `recall` fields on first use, and lazily raises
+  `tasks.description` max on existing collections when needed; existing PocketBase
+  collections need `projects.code` (text, min/max 5, `^[A-Z]{5}$`, unique) and
+  `tasks.type`/`tasks.recall` added manually). `task-cli config`
   opens it in `$EDITOR` (interactive — don't run it as an agent; edit the file directly).
 - For tests/demos, use a throwaway vault: `TASK_CLI_VAULT=/tmp/v task-cli ...`
   or `task-cli --vault /tmp/v ...`.
@@ -40,10 +45,11 @@ binary, or `./dist/task-cli` from a source checkout (`make build`).
 ## Projects
 
 ```bash
-task-cli project add "Product Backlog" "Main project backlog"   # alias: create; description optional
-task-cli project list            # alias: ls; CSV: name
+task-cli project add PRDBL "Product Backlog" "Main project backlog"   # alias: create; code = 5 letters (saved uppercase); description optional
+task-cli project list            # alias: ls; CSV: code,name
 task-cli project list -d -n      # + description, no header
-task-cli project view "product backlog"   # alias: show
+task-cli project view PRDBL      # alias: show (accepts name or code)
+task-cli project update PRDBL --code BKLGG                      # updates project code (-c/--code)
 task-cli project update "Product Backlog" --name "Backlog"      # renames the folder; aliases: edit, mod
 task-cli project update Backlog --desc "New description"        # --desc "" clears it
 ```
@@ -88,7 +94,7 @@ Dedicated command group for `type=memory` records (`memory`, aliases: `mem`, `m`
 
 ```bash
 task-cli memory add "Architecture Decision" "Details..."   # aliases: create, new; supports -p, --priority
-task-cli memory list            # all statuses by default, CSV with type & recall; alias: ls
+task-cli memory list            # all statuses by default, CSV with recall; alias: ls
 task-cli memory list -p Backlog # filter by project; also supports -s/--status, --done, -t, -n, -F
 task-cli memory view 2          # displays details and increments recall (aliases: show, get)
 task-cli memory update 2 [-p <proj|none>] [--priority <prio>] [-T <type>] [title] [description]
@@ -118,10 +124,11 @@ row (`-n` suppresses it; `title` in `task list` and non-empty `description` in
 when there are zero rows.
 
 ```
-# task list columns (csv):    id, project, status, title [, created_at]
-# memory list columns (csv):  id, project, type, status, recall, title [, created_at]
-# list columns (-F table):    ID  PROJECT  TYPE  STATUS  PRIORITY  RECALL  TITLE  [CREATED_AT]
-# project list columns:       name [, description]
+# task list columns (csv):        id, project, status, title [, created_at]
+# task list columns (-F table):   ID  PROJECT  TYPE  STATUS  PRIORITY  TITLE  [CREATED_AT]
+# memory list columns (csv):      id, project, recall, title [, created_at]
+# memory list columns (-F table): ID  PROJECT  RECALL  TITLE  [CREATED_AT]
+# project list columns:           code, name [, description]
 ```
 
 ```bash
@@ -134,6 +141,6 @@ task-cli task list -a -n -p Backlog | awk -F',' '$3=="in-progress"'    # filter 
 - Commands are hierarchical (`task ...`, `project ...`); there are no flat
   top-level shortcuts like `task-cli add`.
 - `task list` with no arguments shows **pending** tasks only; use `-a` for everything.
-- `-p` takes a project **name** (the folder name, case-insensitive; quote names with spaces), never a number.
+- `-p` takes a project **name or code** (case-insensitive; quote names with spaces), never a number.
 - Flags can appear before or after positional arguments.
 - Version/help: `task-cli --version`, `task-cli --help`, `task-cli help task add`.

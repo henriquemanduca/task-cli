@@ -39,7 +39,7 @@ func TestFormatValidation(t *testing.T) {
 func TestTaskListTableFormat(t *testing.T) {
 	ctx := setupTestContext(t)
 
-	_ = ProjectAdd(ctx, []string{"PROJ", "My Project", "Project description"})
+	_ = ProjectAdd(ctx, []string{"PRJAA", "PROJ", "Project description"})
 	_ = TaskAdd(ctx, []string{"-p", "PROJ", "First Task", "Description 1"})
 	_ = TaskAdd(ctx, []string{"-p", "PROJ", "Second Task", "Description 2"})
 
@@ -51,8 +51,11 @@ func TestTaskListTableFormat(t *testing.T) {
 		t.Fatalf("unexpected error with -F table: %v", err)
 	}
 
-	if !strings.Contains(out, "ID") || !strings.Contains(out, "PROJECT") || !strings.Contains(out, "TYPE") || !strings.Contains(out, "PRIORITY") || !strings.Contains(out, "RECALL") || !strings.Contains(out, "TITLE") {
-		t.Errorf("expected uppercase table headers including TYPE, PRIORITY, RECALL in output, got:\n%s", out)
+	if !strings.Contains(out, "ID") || !strings.Contains(out, "PROJECT") || !strings.Contains(out, "TYPE") || !strings.Contains(out, "STATUS") || !strings.Contains(out, "PRIORITY") || !strings.Contains(out, "TITLE") {
+		t.Errorf("expected uppercase table headers including TYPE, STATUS, PRIORITY in output, got:\n%s", out)
+	}
+	if strings.Contains(out, "RECALL") {
+		t.Errorf("expected task table output to omit RECALL column, got:\n%s", out)
 	}
 	if !strings.Contains(out, "First Task") || !strings.Contains(out, "Second Task") {
 		t.Errorf("expected task titles in table output, got:\n%s", out)
@@ -104,7 +107,7 @@ func TestTaskListTableFormat(t *testing.T) {
 		t.Errorf("unexpected parsed CSV records: %#v", records)
 	}
 
-	// 5. Table format shows type and recall (- for task, number for memory).
+	// 5. Task table format shows type (without recall); memory table shows recall (without type/status/priority).
 	_ = MemoryAdd(ctx, []string{"-p", "PROJ", "Memory item"})
 	_, _ = captureStdout(func() error { return TaskView(ctx, []string{"4"}) })
 	outAllTable, err := captureStdout(func() error {
@@ -116,22 +119,30 @@ func TestTaskListTableFormat(t *testing.T) {
 	if !strings.Contains(outAllTable, "memory") || !strings.Contains(outAllTable, "Memory item") {
 		t.Errorf("expected memory row in table output, got:\n%s", outAllTable)
 	}
+	if strings.Contains(outAllTable, "RECALL") {
+		t.Errorf("expected task list -T all table output to omit RECALL column, got:\n%s", outAllTable)
+	}
 	outMemTable, err := captureStdout(func() error {
 		return MemoryList(ctx, []string{"-F", "table"})
 	})
 	if err != nil {
 		t.Fatalf("unexpected error with MemoryList -F table: %v", err)
 	}
-	if !strings.Contains(outMemTable, "TYPE") || !strings.Contains(outMemTable, "RECALL") || !strings.Contains(outMemTable, "0004") || !strings.Contains(outMemTable, "1") {
-		t.Errorf("expected memory table output with recall=1, got:\n%s", outMemTable)
+	if !strings.Contains(outMemTable, "ID") || !strings.Contains(outMemTable, "PROJECT") || !strings.Contains(outMemTable, "RECALL") || !strings.Contains(outMemTable, "TITLE") || !strings.Contains(outMemTable, "0004") || !strings.Contains(outMemTable, "1") {
+		t.Errorf("expected memory table output with ID, PROJECT, RECALL, TITLE and recall=1, got:\n%s", outMemTable)
+	}
+	for _, forbidden := range []string{"TYPE", "STATUS", "PRIORITY"} {
+		if strings.Contains(outMemTable, forbidden) {
+			t.Errorf("expected memory table output to omit %s column, got:\n%s", forbidden, outMemTable)
+		}
 	}
 }
 
 func TestProjectListTableFormat(t *testing.T) {
 	ctx := setupTestContext(t)
 
-	_ = ProjectAdd(ctx, []string{"P1", "Project One", "Description 1"})
-	_ = ProjectAdd(ctx, []string{"P2", "Project Two", "Description 2"})
+	_ = ProjectAdd(ctx, []string{"prjaa", "Project One", "Description 1"})
+	_ = ProjectAdd(ctx, []string{"prjbb", "Project Two", "Description 2"})
 
 	// 1. Test table format output
 	out, err := captureStdout(func() error {
@@ -141,10 +152,10 @@ func TestProjectListTableFormat(t *testing.T) {
 		t.Fatalf("unexpected error with -F table: %v", err)
 	}
 
-	if !strings.Contains(out, "NAME") || !strings.Contains(out, "DESCRIPTION") {
+	if !strings.Contains(out, "CODE") || !strings.Contains(out, "NAME") || !strings.Contains(out, "DESCRIPTION") {
 		t.Errorf("expected uppercase headers in table output, got:\n%s", out)
 	}
-	if !strings.Contains(out, "P1") || !strings.Contains(out, "Project Two") {
+	if !strings.Contains(out, "PRJAA") || !strings.Contains(out, "Project One") || !strings.Contains(out, "PRJBB") || !strings.Contains(out, "Project Two") {
 		t.Errorf("expected project rows in table output, got:\n%s", out)
 	}
 
@@ -155,7 +166,7 @@ func TestProjectListTableFormat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error with --format table -n: %v", err)
 	}
-	if strings.Contains(outNoHeader, "NAME") {
+	if strings.Contains(outNoHeader, "CODE") || strings.Contains(outNoHeader, "NAME") {
 		t.Errorf("expected no header in output, got:\n%s", outNoHeader)
 	}
 

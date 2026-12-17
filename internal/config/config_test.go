@@ -13,6 +13,7 @@ func TestLoad(t *testing.T) {
 	t.Setenv("TASK_CLI_BACKEND", "")
 	t.Setenv("TASK_CLI_PB_URL", "")
 	t.Setenv("TASK_CLI_PB_TOKEN", "")
+	t.Setenv("TASK_CLI_PB_DESCRIPTION_MAX", "")
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 
@@ -54,6 +55,7 @@ func TestLoadPocketBase(t *testing.T) {
 	t.Setenv("TASK_CLI_BACKEND", "")
 	t.Setenv("TASK_CLI_PB_URL", "")
 	t.Setenv("TASK_CLI_PB_TOKEN", "")
+	t.Setenv("TASK_CLI_PB_DESCRIPTION_MAX", "")
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 
@@ -74,6 +76,33 @@ func TestLoadPocketBase(t *testing.T) {
 		}
 		if cfg.PocketBase.Token != "secret-token" {
 			t.Errorf("token = %q, want secret-token", cfg.PocketBase.Token)
+		}
+		if cfg.PocketBase.DescriptionMax != DefaultDescriptionMax {
+			t.Errorf("description_max = %d, want default %d", cfg.PocketBase.DescriptionMax, DefaultDescriptionMax)
+		}
+	})
+
+	t.Run("custom description_max", func(t *testing.T) {
+		content := "backend: pocketbase\npocketbase:\n  url: https://pb.example.com\n  token: secret\n  description_max: 100000\n"
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.PocketBase.DescriptionMax != 100000 {
+			t.Errorf("description_max = %d, want 100000", cfg.PocketBase.DescriptionMax)
+		}
+	})
+
+	t.Run("negative description_max", func(t *testing.T) {
+		content := "backend: pocketbase\npocketbase:\n  url: https://pb.example.com\n  token: secret\n  description_max: -10\n"
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "pocketbase.description_max") {
+			t.Errorf("expected invalid description_max error, got %v", err)
 		}
 	})
 
@@ -114,12 +143,25 @@ func TestLoadPocketBase(t *testing.T) {
 		t.Setenv("TASK_CLI_BACKEND", "pocketbase")
 		t.Setenv("TASK_CLI_PB_URL", "http://127.0.0.1:8090/")
 		t.Setenv("TASK_CLI_PB_TOKEN", "env-token")
+		t.Setenv("TASK_CLI_PB_DESCRIPTION_MAX", "75000")
 		cfg, err := Load(path)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if cfg.Backend != BackendPocketBase || cfg.PocketBase.URL != "http://127.0.0.1:8090" || cfg.PocketBase.Token != "env-token" {
+		if cfg.Backend != BackendPocketBase || cfg.PocketBase.URL != "http://127.0.0.1:8090" || cfg.PocketBase.Token != "env-token" || cfg.PocketBase.DescriptionMax != 75000 {
 			t.Errorf("unexpected cfg: %+v", cfg)
+		}
+	})
+
+	t.Run("invalid env description_max", func(t *testing.T) {
+		if err := os.WriteFile(path, []byte("backend: vault\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, bad := range []string{"0", "-5", "abc"} {
+			t.Setenv("TASK_CLI_PB_DESCRIPTION_MAX", bad)
+			if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "TASK_CLI_PB_DESCRIPTION_MAX") {
+				t.Errorf("expected error for TASK_CLI_PB_DESCRIPTION_MAX=%q, got %v", bad, err)
+			}
 		}
 	})
 

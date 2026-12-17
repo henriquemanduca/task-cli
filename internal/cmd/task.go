@@ -111,9 +111,9 @@ func (a *TaskAddAction) Parse(ctx *Context, args []string) (TaskAddArgs, error) 
 	var priority string
 	var taskType string
 
-	addCmd.StringVar(&projectName, "p", "", "Project name to create the task in (shorthand)")
-	addCmd.StringVar(&projectName, "proj", "", "Project name to create the task in")
-	addCmd.StringVar(&projectName, "project", "", "Project name to create the task in")
+	addCmd.StringVar(&projectName, "p", "", "Project name or code to create the task in (shorthand)")
+	addCmd.StringVar(&projectName, "proj", "", "Project name or code to create the task in")
+	addCmd.StringVar(&projectName, "project", "", "Project name or code to create the task in")
 	addCmd.StringVar(&priority, "priority", "medium", "Task priority (e.g. low, medium, high)")
 
 	valueFlags := map[string]bool{
@@ -268,8 +268,8 @@ func (a *TaskListAction) Parse(ctx *Context, args []string) (TaskListArgs, error
 	listCmd.BoolVar(&noHeader, "no-header", false, "Suppress header row")
 	listCmd.StringVar(&format, "format", defaultFormat, "Output format (csv, table)")
 	listCmd.StringVar(&format, "F", defaultFormat, "Output format (shorthand)")
-	listCmd.StringVar(&projectName, "p", "", "Filter tasks by project name (shorthand)")
-	listCmd.StringVar(&projectName, "project", "", "Filter tasks by project name")
+	listCmd.StringVar(&projectName, "p", "", "Filter tasks by project name or code (shorthand)")
+	listCmd.StringVar(&projectName, "project", "", "Filter tasks by project name or code")
 	listCmd.StringVar(&statusFlag, "s", "", "Filter tasks by status (shorthand)")
 	listCmd.StringVar(&statusFlag, "status", "", "Filter tasks by status")
 
@@ -375,10 +375,10 @@ func (a *TaskListAction) Format(ctx *Context, w io.Writer, res *TaskListResult) 
 	isTable := res.Format == FormatTable
 	var cols []string
 	switch {
-	case isTable:
-		cols = []string{"id", "project", "type", "status", "priority", "recall", "title"}
 	case res.MemoryMode:
-		cols = []string{"id", "project", "type", "status", "recall", "title"}
+		cols = []string{"id", "project", "recall", "title"}
+	case isTable:
+		cols = []string{"id", "project", "type", "status", "priority", "title"}
 	default:
 		cols = []string{"id", "project", "status", "title"}
 	}
@@ -392,35 +392,36 @@ func (a *TaskListAction) Format(ctx *Context, w io.Writer, res *TaskListResult) 
 		if proj == "" {
 			proj = "-"
 		}
-		recallStr := "-"
-		if t.Type == vault.TypeMemory {
-			recallStr = strconv.Itoa(t.Recall)
+		idStr := strconv.FormatInt(t.ID, 10)
+		if isTable {
+			idStr = fmt.Sprintf("%04d", t.ID)
 		}
 
 		var row []string
 		switch {
+		case res.MemoryMode:
+			recallStr := "-"
+			if t.Type == vault.TypeMemory {
+				recallStr = strconv.Itoa(t.Recall)
+			}
+			row = []string{
+				idStr,
+				proj,
+				recallStr,
+				cleanOneLine(t.Title),
+			}
 		case isTable:
 			row = []string{
-				fmt.Sprintf("%04d", t.ID),
+				idStr,
 				proj,
 				string(t.Type),
 				string(t.Status),
 				string(t.Priority),
-				recallStr,
-				cleanOneLine(t.Title),
-			}
-		case res.MemoryMode:
-			row = []string{
-				strconv.FormatInt(t.ID, 10),
-				proj,
-				string(t.Type),
-				string(t.Status),
-				recallStr,
 				cleanOneLine(t.Title),
 			}
 		default:
 			row = []string{
-				strconv.FormatInt(t.ID, 10),
+				idStr,
 				proj,
 				string(t.Status),
 				cleanOneLine(t.Title),
@@ -582,9 +583,9 @@ func (a *TaskUpdateAction) Parse(ctx *Context, args []string) (TaskUpdateArgs, e
 	var projectStr string
 	var priority string
 	var taskTypeStr string
-	updateCmd.StringVar(&projectStr, "p", "", "Move task to project name (or 'none' to detach)")
-	updateCmd.StringVar(&projectStr, "proj", "", "Move task to project name (or 'none' to detach)")
-	updateCmd.StringVar(&projectStr, "project", "", "Move task to project name (or 'none' to detach)")
+	updateCmd.StringVar(&projectStr, "p", "", "Move task to project name or code (or 'none' to detach)")
+	updateCmd.StringVar(&projectStr, "proj", "", "Move task to project name or code (or 'none' to detach)")
+	updateCmd.StringVar(&projectStr, "project", "", "Move task to project name or code (or 'none' to detach)")
 	updateCmd.StringVar(&priority, "priority", "", "Update task priority (e.g. low, medium, high)")
 	updateCmd.StringVar(&taskTypeStr, "T", "", "Update task type (task, memory) (shorthand)")
 	updateCmd.StringVar(&taskTypeStr, "type", "", "Update task type (task, memory)")

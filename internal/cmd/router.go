@@ -267,7 +267,7 @@ func NewRootCommand() *Command {
 			Name:        "add",
 			Aliases:     []string{"create"},
 			Description: "Create a new project folder (with .project.yaml)",
-			Usage:       "task-cli project add <name> [description]",
+			Usage:       "task-cli project add <code> <name> [description]",
 			Run:         ProjectAdd,
 		},
 		&Command{
@@ -281,14 +281,14 @@ func NewRootCommand() *Command {
 			Name:        "view",
 			Aliases:     []string{"show"},
 			Description: "View project details",
-			Usage:       "task-cli project view <name>",
+			Usage:       "task-cli project view <name|code>",
 			Run:         ProjectView,
 		},
 		&Command{
 			Name:        "update",
 			Aliases:     []string{"edit", "mod"},
-			Description: "Rename a project (folder) and/or update its description",
-			Usage:       "task-cli project update <name> [--name <new name>] [--desc <description>]",
+			Description: "Update a project's code, name (folder), and/or description",
+			Usage:       "task-cli project update <name|code> [--code <new code>] [--name <new name>] [--desc <description>]",
 			Run:         ProjectUpdate,
 		},
 	)
